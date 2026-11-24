@@ -80,3 +80,109 @@ def test_clip_info_detecta_recortes_sin_lanzar_ffprobe(monkeypatch, tmp_path):
     assert library_metadata.clip_info(tmp_path / "Tema.mp3") == (False, "")
     library_metadata.mark_as_clip("Otro", "Tema")
     assert library_metadata.clip_info(tmp_path / "Otro.mp3") == (True, "Tema")
+
+
+def test_clean_restaura_caracteres_de_ytdlp_y_quita_official():
+    # yt-dlp guarda "Lo Siento BB:/" como "Lo Siento BB：⧸" y Deezer no encontraba nada.
+    assert _clean("Lo Siento BB：⧸ (Official)") == "Lo Siento BB:/"
+    assert _clean("Tema (Letra)") == "Tema"
+    assert _clean("Tema (Official Lyric Video)") == "Tema"
+    assert _clean("Tema (Official Music Video) [HD]") == "Tema"
+    # Lo que distingue a la canción se conserva.
+    assert _clean("Volando (Remix)") == "Volando (Remix)"
+    assert _clean("Tema (feat. Sech)") == "Tema (feat. Sech)"
+    assert _clean("Con Calma (Con Calma)") == "Con Calma (Con Calma)"
+
+
+def test_relevance_acepta_titulo_y_artista_invertidos():
+    from library_artwork import _relevance
+    # "Que No Se Enteren  - Silvestre Dangond" se lee al revés desde el nombre.
+    invertido = _relevance("Silvestre Dangond", "Que No Se Enteren", "Que No Se enteren", "Silvestre Dangond")
+    directo = _relevance("Que No Se Enteren", "Silvestre Dangond", "Que No Se enteren", "Silvestre Dangond")
+    assert invertido >= 0.45
+    assert directo > invertido
+    # La lectura invertida no abre la puerta a canciones ajenas.
+    assert _relevance("Silvestre Dangond", "Que No Se Enteren", "Otra Cosa", "Silvestre Dangond") < 0.45
+
+
+def _fake_catalog(monkeypatch, responde):
+    """Sustituye la red: Deezer devuelve ``responde(query)``; iTunes nunca encuentra nada."""
+    import io
+    import json as _json
+    from urllib.parse import parse_qs, urlparse
+    import library_artwork
+
+    consultas = []
+
+    def fake_urlopen(request, timeout=None):
+        url = urlparse(request.full_url)
+        if "deezer" in url.netloc:
+            q = parse_qs(url.query)["q"][0]
+            consultas.append(q)
+            return io.BytesIO(_json.dumps({"data": responde(q)}).encode())
+        return io.BytesIO(b'{"results": []}')
+
+    monkeypatch.setattr(library_artwork, "urlopen", fake_urlopen)
+    return consultas
+
+
+def test_busqueda_reintenta_sin_parentesis_si_no_hay_resultados(monkeypatch):
+    hit = {
+        "title": "Lo Siento BB:/", "artist": {"name": "Tainy"}, "rank": 1,
+        "album": {"title": "Lo Siento BB:/", "cover_xl": "https://x/cover.jpg"},
+    }
+    # Como Deezer: una palabra que no está en la canción deja la búsqueda vacía.
+    consultas = _fake_catalog(monkeypatch, lambda q: [] if "Teaser" in q else [hit])
+    candidatos = search_catalog_covers("Lo Siento BB:/ (Teaser)", "Tainy, Bad Bunny")
+    assert [c["cover_url"] for c in candidatos] == ["https://x/cover.jpg"]
+    assert consultas[0] == "Lo Siento BB:/ (Teaser) Tainy"
+    assert "Lo Siento BB:/ Tainy" in consultas
+
+
+def test_busqueda_con_resultados_no_lanza_segunda_ronda(monkeypatch):
+    hit = {
+        "title": "Tema", "artist": {"name": "Artista"}, "rank": 1,
+        "album": {"title": "Tema", "cover_xl": "https://x/tema.jpg"},
+    }
+    consultas = _fake_catalog(monkeypatch, lambda q: [hit])
+    assert search_catalog_covers("Tema", "Artista")
+    assert consultas == ["Tema Artista"]
+
+
+def test_sin_portada_se_vuelve_a_buscar_pasado_un_dia(monkeypatch, tmp_path):
+    import library_artwork
+
+    canciones = tmp_path / "canciones"
+    covers = tmp_path / ".covers"
+    canciones.mkdir()
+    covers.mkdir()
+    song = canciones / "Artista - Tema.mp3"
+    song.write_bytes(b"audio")
+    monkeypatch.setattr(library_artwork, "CANCIONES_DIR", canciones)
+    monkeypatch.setattr(library_artwork, "COVERS_DIR", covers)
+    monkeypatch.setattr(library_artwork, "_CACHE_PATH", covers / "index.json")
+    monkeypatch.setattr(library_artwork, "_extract_embedded", lambda s, o: False)
+
+    reloj = [1_000_000.0]
+    monkeypatch.setattr(library_artwork.time, "time", lambda: reloj[0])
+    catalogo = {"hay": False, "busquedas": 0}
+
+    def fake_catalog(s, output):
+        catalogo["busquedas"] += 1
+        if catalogo["hay"]:
+            output.write_bytes(b"\xff\xd8" + b"0" * 2048)
+        return catalogo["hay"]
+
+    monkeypatch.setattr(library_artwork, "_download_catalog_artwork", fake_catalog)
+
+    assert library_artwork.resolve_cover(song) is None
+    # El fallo se recuerda: navegar no repite peticiones.
+    assert library_artwork.resolve_cover(song) is None
+    assert catalogo["busquedas"] == 1
+
+    # Al día siguiente el catálogo ya responde (o volvió la red): se reintenta.
+    catalogo["hay"] = True
+    reloj[0] += library_artwork._MISSING_RETRY_S + 1
+    cover = library_artwork.resolve_cover(song)
+    assert cover is not None and cover.is_file()
+    assert catalogo["busquedas"] == 2

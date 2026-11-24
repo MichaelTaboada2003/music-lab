@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 import unicodedata
 from pathlib import Path
 from urllib.parse import quote, urlencode
@@ -30,6 +31,10 @@ from library_metadata import clip_info, get_metadata, split_artists
 _CACHE_PATH = COVERS_DIR / "index.json"
 # Subir al cambiar el criterio de búsqueda: reevalúa portadas de catálogo y fallos previos.
 _CATALOG_VERSION = 2
+# "Sin portada" no es definitivo: pudo ser un corte de red (los fallos de los
+# catálogos no se distinguen de una búsqueda vacía) o un catálogo que aún no
+# tenía la canción. Pasado este tiempo se vuelve a buscar.
+_MISSING_RETRY_S = 24 * 3600
 _LOCK = threading.Lock()
 _USER_AGENT = "Music-Lab/1.0 (local artwork resolver; +https://github.com)"
 # Recortes anteriores a la marca kind/clip_of: el origen se deduce del nombre.
@@ -85,6 +90,31 @@ def _match_score(target_title: str, target_artist: str, cand_title: str, cand_ar
         # Mismo título de otro artista: nunca debe superar el umbral automático.
         score = min(score, 0.4)
     return round(score, 3)
+
+
+def _relevance(title: str, artist: str, cand_title: str, cand_artist: str) -> float:
+    """Puntuación del candidato admitiendo que título y artista vengan invertidos.
+
+    Muchos videos se llaman "Título - Artista" en lugar de "Artista - Título" y el
+    nombre del archivo no permite distinguirlos ("Que No Se Enteren - Silvestre
+    Dangond"). La lectura invertida cede un poco para que, a igualdad, gane la directa.
+    """
+    direct = _match_score(title, artist, cand_title, cand_artist)
+    if not artist:
+        return direct
+    swapped = _match_score(artist, title, cand_title, cand_artist) * 0.95
+    return round(max(direct, swapped), 3)
+
+
+_BRACKETS_RE = re.compile(r"[\(\[][^\)\]]*[\)\]]")
+
+
+def _bare_title(title: str) -> str:
+    """Título sin nada entre paréntesis ni corchetes.
+
+    Red de seguridad para ruido que ``_clean`` aún no conoce: los catálogos exigen
+    que coincidan todas las palabras, y una sola sobrante deja la búsqueda vacía."""
+    return re.sub(r"\s+", " ", _BRACKETS_RE.sub(" ", title)).strip(" -_.,")
 
 
 def _cache_key(song: Path) -> str:
@@ -170,43 +200,57 @@ def search_catalog_covers(title: str, artist: str = "", limit: int = 8) -> list[
         queries.append(f"{title} {primary_artist}")
     if artist and artist != primary_artist:
         queries.append(f"{title} {artist}")
-    queries.append(title)
+    queries = queries or [title]
+
+    # Segunda ronda, solo si la primera no dio nada: el título sin paréntesis
+    # (por si arrastra ruido desconocido) y el título a secas.
+    bare = _bare_title(title)
+    fallback = []
+    if bare and bare != title:
+        fallback += [f"{bare} {primary_artist}".strip(), bare]
+    fallback.append(title)
+    fallback = [q for q in dict.fromkeys(fallback) if q not in queries]
 
     headers = {"User-Agent": _USER_AGENT}
 
-    # 1. Deezer (Excelente cobertura de música urbana/latina, carátulas 1000x1000 sin compresión)
-    for q in queries[:2]:
+    def consider(c_title: str, c_artist: str, c_album: str, cover_url: str,
+                 preview_url: str, source: str, rank: int) -> None:
+        if not cover_url or cover_url in seen_urls:
+            return
+        score = _relevance(title, artist, c_title, c_artist)
+        if score >= 0.35:
+            seen_urls.add(cover_url)
+            candidates.append({
+                "title": c_title,
+                "artist": c_artist,
+                "album": c_album,
+                "cover_url": cover_url,
+                "preview_url": preview_url or cover_url,
+                "source": source,
+                "score": score,
+                "rank": rank,
+            })
+
+    def search_deezer(q: str) -> None:
+        # Excelente cobertura de música urbana/latina, carátulas 1000x1000 sin compresión.
         try:
             url = f"https://api.deezer.com/search?q={quote(q)}"
             req = Request(url, headers=headers)
             with urlopen(req, timeout=4) as resp:
                 data = json.loads(resp.read().decode("utf-8")).get("data", [])
-            for item in data[:6]:
-                album = item.get("album") or {}
-                cover_url = album.get("cover_xl") or album.get("cover_big")
-                if not cover_url or cover_url in seen_urls:
-                    continue
-                c_title = item.get("title", "")
-                c_artist = (item.get("artist") or {}).get("name", "")
-                c_album = album.get("title", "")
-                score = _match_score(title, artist, c_title, c_artist)
-                if score >= 0.35:
-                    seen_urls.add(cover_url)
-                    candidates.append({
-                        "title": c_title,
-                        "artist": c_artist,
-                        "album": c_album,
-                        "cover_url": cover_url,
-                        "preview_url": album.get("cover_medium") or cover_url,
-                        "source": "deezer",
-                        "score": score,
-                        "rank": item.get("rank", 0) or 0,
-                    })
         except Exception:
-            pass
+            return
+        for item in data[:6]:
+            album = item.get("album") or {}
+            cover_url = album.get("cover_xl") or album.get("cover_big")
+            consider(
+                item.get("title", ""), (item.get("artist") or {}).get("name", ""),
+                album.get("title", ""), cover_url, album.get("cover_medium"),
+                "deezer", item.get("rank", 0) or 0,
+            )
 
-    # 2. iTunes (Respaldo secundario)
-    for q in queries[:2]:
+    def search_itunes(q: str) -> None:
+        # Respaldo secundario.
         try:
             url = "https://itunes.apple.com/search?" + urlencode({
                 "term": q, "entity": "song", "limit": 5,
@@ -214,31 +258,24 @@ def search_catalog_covers(title: str, artist: str = "", limit: int = 8) -> list[
             req = Request(url, headers=headers)
             with urlopen(req, timeout=4) as resp:
                 results = json.loads(resp.read().decode("utf-8")).get("results", [])
-            for item in results:
-                raw_cover = item.get("artworkUrl100", "")
-                if not raw_cover:
-                    continue
-                cover_url = raw_cover.replace("100x100bb", "600x600bb")
-                if cover_url in seen_urls:
-                    continue
-                c_title = item.get("trackName", "")
-                c_artist = item.get("artistName", "")
-                c_album = item.get("collectionName", "")
-                score = _match_score(title, artist, c_title, c_artist)
-                if score >= 0.35:
-                    seen_urls.add(cover_url)
-                    candidates.append({
-                        "title": c_title,
-                        "artist": c_artist,
-                        "album": c_album,
-                        "cover_url": cover_url,
-                        "preview_url": raw_cover,
-                        "source": "itunes",
-                        "score": score,
-                        "rank": 0,
-                    })
         except Exception:
-            pass
+            return
+        for item in results:
+            raw_cover = item.get("artworkUrl100", "")
+            if not raw_cover:
+                continue
+            consider(
+                item.get("trackName", ""), item.get("artistName", ""),
+                item.get("collectionName", ""), raw_cover.replace("100x100bb", "600x600bb"),
+                raw_cover, "itunes", 0,
+            )
+
+    for round_queries in (queries, fallback):
+        if candidates:
+            break
+        for provider in (search_deezer, search_itunes):
+            for q in round_queries:
+                provider(q)
 
     candidates.sort(key=lambda x: (x["score"], x["rank"]), reverse=True)
     return candidates[:limit]
@@ -296,6 +333,8 @@ def resolve_cover(song: Path) -> Path | None:
         vigente = entry.get("fingerprint") == fingerprint
         if entry.get("source") == "catalog" or entry.get("status") == "missing":
             vigente = vigente and entry.get("catalog_v") == _CATALOG_VERSION
+        if entry.get("status") == "missing":
+            vigente = vigente and time.time() - entry.get("checked_at", 0) < _MISSING_RETRY_S
         # Si la canción es un recorte y el tema original tiene portada, asegurarse
         # de que el recorte mantenga la portada del original actualizada: se
         # vuelve a copiar cuando el original cambió de portada.
@@ -330,7 +369,10 @@ def resolve_cover(song: Path) -> Path | None:
             source = "catalog"
         if source == "catalog" and not _download_catalog_artwork(song, temp_output):
             temp_output.unlink(missing_ok=True)
-            cache[song.stem] = {"fingerprint": fingerprint, "status": "missing", "catalog_v": _CATALOG_VERSION}
+            cache[song.stem] = {
+                "fingerprint": fingerprint, "status": "missing",
+                "catalog_v": _CATALOG_VERSION, "checked_at": time.time(),
+            }
             _write_cache(cache)
             return None
 

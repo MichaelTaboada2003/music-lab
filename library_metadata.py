@@ -13,22 +13,33 @@ _LOCK = threading.Lock()
 # Los recortes creados antes de que existiera la marca solo se reconocen por el
 # sufijo con el que los bautiza audio_trim.
 _CLIP_SUFFIX_RE = re.compile(r"\(recorte\)(\s*\(\d+\))?$", re.IGNORECASE)
+# Palabras que YouTube añade al título y que no forman parte de la canción.
+# Un paréntesis o corchete hecho solo de ellas se descarta entero: "(Official)",
+# "(Video Oficial)", "[Official Lyric Video]", "(Letra)"... Los que llevan algo
+# más, como "(Remix)" o "(feat. X)", se conservan.
+_NOISE_WORD = (
+    r"(?:official|oficial|music|musical|videoclip|video|audio|lyrics?|letra|visualizer"
+    r"|con|en\s*vivo|en\s*directo|live|session|remaster(?:ed|izado)?|hd|hq|4k)"
+)
 _NOISE_PATTERNS = [
-    # Variantes en paréntesis o corchetes: inglés y español
-    r"\s*[\(\[](?:official\s*)?(?:music\s*)?(?:video|audio|lyrics?|lyric\s*video|video\s*letra|video\s*con\s*letra|visualizer)[\)\]]",
-    r"\s*[\(\[](?:video|audio|letra|video\s*letra|video\s*con\s*letra)\s*oficial[\)\]]",
-    r"\s*[\(\[](?:en\s*vivo|en\s*directo|live(?:\s*session)?|remaster(?:ed|izado)?)[\)\]]",
-    r"\s*[\(\[](?:lyrics?|letra|audio|video)[\)\]]",
+    rf"\s*[\(\[]\s*{_NOISE_WORD}(?:[\s\-]+{_NOISE_WORD})*\s*[\)\]]",
     # Sufijo de álbum o canal separado por pleca | o ｜
     r"\s*[\|｜].*$",
 ]
 _NOISE_RE = re.compile("|".join(_NOISE_PATTERNS), re.IGNORECASE)
 _TRAILING_LYRICS_RE = re.compile(r"\s+lyrics?$", re.IGNORECASE)
+# yt-dlp cambia los caracteres prohibidos en nombres de archivo por homógrafos
+# de ancho completo: "Lo Siento BB:/" llega como "Lo Siento BB：⧸". Los catálogos
+# no encuentran nada con ellos, así que se devuelven a su forma original.
+_YTDLP_HOMOGLYPHS = str.maketrans({
+    "：": ":", "⧸": "/", "⧹": "\\", "？": "?", "＂": '"', "＊": "*", "＜": "<", "＞": ">",
+})
 
 
 def _clean(value: str) -> str:
     if not value:
         return ""
+    value = value.translate(_YTDLP_HOMOGLYPHS)
     value = _NOISE_RE.sub("", value)
     value = _TRAILING_LYRICS_RE.sub("", value)
     return re.sub(r"\s+", " ", value).strip(" -_.,")
