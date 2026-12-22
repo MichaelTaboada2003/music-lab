@@ -6,53 +6,38 @@ canciones locales, duración vía ffprobe y normalización de parámetros de
 sincronización.
 """
 
-import json
-import subprocess
+import os
+import tempfile
 from pathlib import Path
 from typing import Optional
 
 from fastapi import HTTPException
 
+import media_probe
+
 from .config import AUDIO_EXTS, CANCIONES_DIR, LETRAS_DIR, VOCALS_DIR
 
 
-# ffprobe cuesta ~20 ms por archivo y la biblioteca se lista en cada cambio de
-# vista: se recuerda la duración mientras el archivo no cambie.
-_duration_cache: dict[str, tuple[tuple[int, int], str]] = {}
-
-
 def obtener_duracion(ruta_archivo: Path) -> str:
-    """Devuelve la duración del audio como 'M:SS' usando ffprobe. Si falla
+    """Devuelve la duración del audio como 'M:SS'. Si no se puede leer
     (ffprobe no instalado o archivo corrupto), devuelve 'Desconocida'."""
-    try:
-        stat = ruta_archivo.stat()
-        firma = (stat.st_mtime_ns, stat.st_size)
-    except OSError:
+    segundos = media_probe.duration(ruta_archivo)
+    if segundos is None:
         return "Desconocida"
-    cached = _duration_cache.get(str(ruta_archivo))
-    if cached and cached[0] == firma:
-        return cached[1]
+    return f"{int(segundos // 60)}:{int(segundos % 60):02d}"
+
+
+def write_text_atomic(path: Path, text: str) -> None:
+    """Escribe el archivo completo o no lo toca (corte de luz, disco lleno)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp = tempfile.mkstemp(prefix=f".{path.name[:40]}.", dir=path.parent, text=True)
     try:
-        comando = [
-            "ffprobe", "-v", "error",
-            "-show_entries", "format=duration",
-            "-of", "json", str(ruta_archivo),
-        ]
-        resultado = subprocess.run(
-            comando, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-            timeout=15,
-        )
-        if resultado.returncode == 0:
-            info = json.loads(resultado.stdout)
-            duracion_segundos = float(info["format"]["duration"])
-            minutos = int(duracion_segundos // 60)
-            segundos = int(duracion_segundos % 60)
-            texto = f"{minutos}:{str(segundos).zfill(2)}"
-            _duration_cache[str(ruta_archivo)] = (firma, texto)
-            return texto
-    except Exception:
-        pass
-    return "Desconocida"
+        with os.fdopen(fd, "w", encoding="utf-8") as output:
+            output.write(text)
+        os.replace(temp, path)
+    finally:
+        if os.path.exists(temp):
+            os.unlink(temp)
 
 
 def lyrics_path_for(stem: str) -> Path:
@@ -98,16 +83,22 @@ def list_songs():
         return []
     return sorted(
         (p for p in CANCIONES_DIR.iterdir()
-         if p.is_file() and p.suffix.lower() in AUDIO_EXTS),
+         if p.suffix.lower() in AUDIO_EXTS and not p.name.startswith(".") and p.is_file()),
         key=lambda p: p.stem.lower(),
     )
 
 
 def find_song(stem: str) -> Path:
     """Busca una canción por stem. Lanza 404 HTTPException si no existe."""
-    for p in list_songs():
-        if p.stem == stem:
-            return p
+    if stem and Path(stem).name == stem and not stem.startswith("."):
+        for ext in AUDIO_EXTS:
+            candidate = CANCIONES_DIR / f"{stem}{ext}"
+            if candidate.is_file():
+                return candidate
+        # Extensión en mayúsculas u otra rareza: se recorre la carpeta.
+        for p in list_songs():
+            if p.stem == stem:
+                return p
     raise HTTPException(404, "Canción no encontrada")
 
 

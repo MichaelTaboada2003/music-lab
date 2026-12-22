@@ -4,11 +4,11 @@
 // ============================================================
 
 import {
-  apiPost, formatSeconds, hideProgress, pollJob, refreshSongSelect,
+  apiGet, apiPost, formatSeconds, hideProgress, pollJob, refreshSongSelect,
   renderProgress, setStatus,
 } from "./api.js";
 import { biblioteca, cargarListaCanciones, coverUrl, pauseIcon, playIcon } from "./player.js";
-import { showToast } from "./commands.js";
+import { showToast } from "./ui.js";
 import { activateView } from "./nav.js";
 
 /** Solo se recortan canciones completas: un recorte de un recorte es ruido. */
@@ -34,6 +34,7 @@ const markEndBtn = document.getElementById("trimMarkEnd");
 const previewBtn = document.getElementById("trimPreviewBtn");
 const saveBtn = document.getElementById("trimSaveBtn");
 const statusEl = document.getElementById("trimStatus");
+const loopInput = document.getElementById("trimLoop");
 
 // Coincide con MIN_DURATION en audio_trim.py: por debajo el backend rechaza.
 const MIN_DURATION = 0.5;
@@ -64,10 +65,69 @@ function _duracionBiblioteca(stem) {
   return Number.isFinite(total) && total > 0 ? total : 0;
 }
 
-function _renderInputs() {
-  startInput.value = inicio.toFixed(1);
-  endInput.value = fin.toFixed(1);
+/** "1:23.4": lo mismo que muestra la línea de tiempo, no segundos sueltos. */
+function _formatoTiempo(segundos) {
+  const decimas = Math.round(segundos * 10);
+  return `${Math.floor(decimas / 600)}:${String(Math.floor((decimas % 600) / 10)).padStart(2, "0")}.${decimas % 10}`;
 }
+
+/** Acepta "83.5", "1:23.5" o "1:23,5"; NaN si no es un tiempo. */
+function _leerTiempo(texto) {
+  const partes = texto.trim().replace(",", ".").split(":");
+  if (!partes[0] || partes.length > 3 || partes.some((parte) => !/^\d+(\.\d*)?$/.test(parte))) return NaN;
+  return partes.reduce((total, parte) => total * 60 + Number(parte), 0);
+}
+
+function _renderInputs() {
+  startInput.value = _formatoTiempo(inicio);
+  endInput.value = _formatoTiempo(fin);
+}
+
+// ---- Forma de onda -------------------------------------------------------------
+
+const waveCanvas = document.getElementById("trimWave");
+let picos = [];
+
+function _dibujarOnda() {
+  const ratio = window.devicePixelRatio || 1;
+  const ancho = waveCanvas.clientWidth;
+  const alto = waveCanvas.clientHeight;
+  if (!ancho || !alto) return;
+  if (waveCanvas.width !== Math.round(ancho * ratio)) waveCanvas.width = Math.round(ancho * ratio);
+  if (waveCanvas.height !== Math.round(alto * ratio)) waveCanvas.height = Math.round(alto * ratio);
+  const ctx = waveCanvas.getContext("2d");
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  ctx.clearRect(0, 0, ancho, alto);
+  if (!picos.length) return;
+  const paso = 3;
+  const barras = Math.floor(ancho / paso);
+  for (let i = 0; i < barras; i += 1) {
+    // Con menos barras que picos se toma el mayor: un golpe corto no desaparece.
+    const desde = Math.floor((i / barras) * picos.length);
+    const hasta = Math.max(desde + 1, Math.floor(((i + 1) / barras) * picos.length));
+    const nivel = Math.max(...picos.slice(desde, hasta)) / 100;
+    const altura = Math.max(2, nivel * (alto - 12));
+    const segundo = ((i + 0.5) / barras) * duracion;
+    ctx.fillStyle = segundo >= inicio && segundo <= fin ? "#1ed760" : "rgba(255, 255, 255, 0.2)";
+    ctx.fillRect(i * paso, (alto - altura) / 2, paso - 1, altura);
+  }
+}
+
+async function _cargarOnda(stem) {
+  picos = [];
+  _dibujarOnda();
+  if (!stem) return;
+  try {
+    const data = await apiGet(`/api/canciones/${encodeURIComponent(stem)}/onda`);
+    if (trimSongSelect.value !== stem) return;
+    picos = data.picos;
+    _dibujarOnda();
+  } catch {
+    // Sin dibujo se puede recortar igual.
+  }
+}
+
+if ("ResizeObserver" in window) new ResizeObserver(_dibujarOnda).observe(waveCanvas);
 
 function _render() {
   const listo = duracion > 0;
@@ -81,7 +141,7 @@ function _render() {
   currentTimeEl.textContent = formatSeconds(audio.currentTime || 0);
   totalTimeEl.textContent = formatSeconds(duracion);
   selectionLabel.textContent = listo
-    ? `${formatSeconds(inicio)} – ${formatSeconds(fin)} · ${formatSeconds(fin - inicio)}`
+    ? `${formatSeconds(inicio)} – ${formatSeconds(fin)} · dura ${_formatoTiempo(fin - inicio)}`
     : (trimSongSelect.value ? "Cargando canción..." : "Elige una canción");
 
   const valido = listo && fin - inicio >= MIN_DURATION;
@@ -90,19 +150,47 @@ function _render() {
   playBtn.disabled = !listo;
   markStartBtn.disabled = !listo;
   markEndBtn.disabled = !listo;
-  playBtn.innerHTML = audio.paused ? playIcon : pauseIcon;
+  [[handleStart, inicio], [handleEnd, fin]].forEach(([tirador, valor]) => {
+    tirador.setAttribute("aria-valuemax", String(Math.round(duracion)));
+    tirador.setAttribute("aria-valuenow", valor.toFixed(1));
+    tirador.setAttribute("aria-valuetext", _formatoTiempo(valor));
+  });
+  const pausado = audio.paused;
+  if (playBtn.dataset.paused !== String(pausado)) {
+    playBtn.dataset.paused = String(pausado);
+    playBtn.innerHTML = pausado ? playIcon : pauseIcon;
+    playBtn.setAttribute("aria-label", pausado ? "Reproducir la canción" : "Pausar");
+  }
 }
 
 function _setInicio(valor) {
   inicio = _clamp(valor, 0, Math.max(0, fin - MIN_DURATION));
-  _renderInputs();
-  _render();
+  _seleccionCambiada();
+}
+
+/** Escrito o marcado: un inicio pasado el final mueve el tramo entero. */
+function _moverInicio(valor) {
+  if (valor >= fin) fin = Math.min(duracion, valor + (fin - inicio));
+  _setInicio(valor);
 }
 
 function _setFin(valor) {
   fin = _clamp(valor, Math.min(duracion, inicio + MIN_DURATION), duracion);
+  _seleccionCambiada();
+}
+
+function _seleccionCambiada() {
   _renderInputs();
   _render();
+  _dibujarOnda();
+}
+
+/** Deja una selección de `largo` segundos desde el inicio actual. */
+function _setLargo(largo) {
+  if (duracion <= 0) return;
+  inicio = _clamp(inicio, 0, Math.max(0, duracion - largo));
+  fin = Math.min(duracion, inicio + largo);
+  _seleccionCambiada();
 }
 
 // ---- Carga de la canción seleccionada ---------------------------------------
@@ -119,6 +207,7 @@ export function onTrimSongChange() {
   fin = 0;
   _renderInputs();
 
+  _cargarOnda(stem);
   const cancion = biblioteca.find((c) => c.stem === stem);
   if (!stem) {
     audio.removeAttribute("src");
@@ -140,8 +229,7 @@ function _aplicarDuracion(valor) {
   duracion = valor;
   inicio = 0;
   fin = valor;
-  _renderInputs();
-  _render();
+  _seleccionCambiada();
 }
 
 audio.addEventListener("loadedmetadata", () => {
@@ -151,14 +239,17 @@ audio.addEventListener("loadedmetadata", () => {
   if (completo) fin = duracion;
   fin = _clamp(fin, MIN_DURATION, duracion);
   inicio = _clamp(inicio, 0, fin - MIN_DURATION);
-  _renderInputs();
-  _render();
+  _seleccionCambiada();
 });
 
 audio.addEventListener("timeupdate", () => {
   if (escuchandoSeleccion && audio.currentTime >= fin) {
-    audio.pause();
-    _pararSeleccion();
+    if (loopInput.checked) {
+      audio.currentTime = inicio;
+    } else {
+      audio.pause();
+      _pararSeleccion();
+    }
   }
   _render();
 });
@@ -188,12 +279,14 @@ function _arrastrar(extremo) {
       else _setFin(_tiempoEn(e.clientX));
     };
     const soltar = () => {
+      document.removeEventListener("pointercancel", soltar);
       track.classList.remove("is-dragging");
       document.removeEventListener("pointermove", mover);
       document.removeEventListener("pointerup", soltar);
     };
     document.addEventListener("pointermove", mover);
     document.addEventListener("pointerup", soltar);
+    document.addEventListener("pointercancel", soltar);
     mover(event);
   };
 }
@@ -204,9 +297,12 @@ handleEnd.addEventListener("pointerdown", _arrastrar("fin"));
 // Los tiradores son botones: con el teclado se mueven de medio en medio segundo.
 function _teclas(extremo) {
   return (event) => {
-    const paso = event.key === "ArrowLeft" ? -KEY_STEP : event.key === "ArrowRight" ? KEY_STEP : 0;
+    // Con Mayús el ajuste es fino, de décima en décima.
+    const medida = event.shiftKey ? 0.1 : KEY_STEP;
+    const paso = event.key === "ArrowLeft" ? -medida : event.key === "ArrowRight" ? medida : 0;
     if (!paso) return;
     event.preventDefault();
+    event.stopPropagation();
     if (extremo === "inicio") _setInicio(inicio + paso);
     else _setFin(fin + paso);
   };
@@ -259,11 +355,44 @@ previewBtn.addEventListener("click", () => {
   _reproducir();
 });
 
-markStartBtn.addEventListener("click", () => _setInicio(audio.currentTime));
+markStartBtn.addEventListener("click", () => _moverInicio(audio.currentTime));
 markEndBtn.addEventListener("click", () => _setFin(audio.currentTime));
 
-startInput.addEventListener("change", () => _setInicio(parseFloat(startInput.value) || 0));
-endInput.addEventListener("change", () => _setFin(parseFloat(endInput.value) || duracion));
+[[startInput, _moverInicio, () => inicio], [endInput, _setFin, () => fin]].forEach(([campo, fijar, actual]) => {
+  // Un texto que no es un tiempo deja el valor anterior en vez de saltar a 0.
+  campo.addEventListener("change", () => {
+    const valor = _leerTiempo(campo.value);
+    fijar(Number.isFinite(valor) ? valor : actual());
+  });
+  campo.addEventListener("keydown", (event) => {
+    if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+    event.preventDefault();
+    fijar(actual() + (event.key === "ArrowUp" ? 1 : -1) * (event.shiftKey ? 1 : 0.1));
+  });
+});
+document.querySelectorAll("[data-trim-length]").forEach((boton) => {
+  boton.addEventListener("click", () => _setLargo(Number(boton.dataset.trimLength)));
+});
+document.getElementById("trimResetBtn")?.addEventListener("click", () => {
+  inicio = 0;
+  fin = duracion;
+  _seleccionCambiada();
+});
+
+// Con la vista abierta: I y O marcan inicio y fin, P escucha la selección.
+document.addEventListener("keydown", (event) => {
+  if (document.body.dataset.activeView !== "trim" || duracion <= 0) return;
+  if (event.metaKey || event.ctrlKey || event.altKey || document.querySelector("dialog[open]")) return;
+  if (event.target instanceof Element && event.target.closest("input, textarea, select")) return;
+  const key = event.key.toLowerCase();
+  if (key === "i") _moverInicio(audio.currentTime);
+  else if (key === "o") _setFin(audio.currentTime);
+  else if (key === "p") previewBtn.click();
+  else if (key === " " && !event.target.closest?.("button")) playBtn.click();
+  else return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+}, true);
 
 trimSongSelect.addEventListener("change", onTrimSongChange);
 
@@ -301,9 +430,9 @@ saveBtn.addEventListener("click", async () => {
       onTick: (job) => renderProgress("trim", job),
       onDone: async (result) => {
         const letra = result.karaoke
-          ? ` Nace con su letra (${result.versos} versos) y su karaoke: ya puedes crear el video.`
+          ? ` Nace con su letra (${result.versos} ${result.versos === 1 ? "verso" : "versos"}) y su karaoke: ya puedes crear el video.`
           : result.versos
-            ? ` Nace con su letra (${result.versos} versos); falta sincronizarla en «Video».`
+            ? ` Nace con su letra (${result.versos} ${result.versos === 1 ? "verso" : "versos"}); falta sincronizarla en «Video».`
             : " La canción no tiene letra con tiempos, así que el recorte queda sin letra.";
         terminar(`Recorte guardado.${letra}`, "ok");
         nameInput.value = "";
@@ -368,14 +497,25 @@ function _boton(texto, titulo, onClick, clase = "btn-ghost") {
 async function _eliminarClips(stems) {
   if (!stems.length) return;
   if (stems.includes(clipSonando)) clipAudio.pause();
-  await apiPost("/api/biblioteca/eliminar", {
+  const { entries } = await apiPost("/api/biblioteca/eliminar", {
     items: stems.map((stem) => ({ stem, parts: ["audio"] })),
   });
   await cargarListaCanciones();
   showToast(
     stems.length === 1
       ? "Recorte movido a la papelera"
-      : `${stems.length} recortes movidos a la papelera`
+      : `${stems.length} recortes movidos a la papelera`,
+    {
+      action: {
+        label: "Deshacer",
+        run: async () => {
+          for (const entry of entries) {
+            await apiPost(`/api/biblioteca/papelera/${encodeURIComponent(entry.id)}/restaurar`);
+          }
+          await cargarListaCanciones();
+        },
+      },
+    }
   );
 }
 
@@ -390,7 +530,9 @@ function _renderClips() {
 
   clipsCleanBtn.hidden = !exportados.length;
   if (!limpiezaArmada) {
-    clipsCleanBtn.textContent = `Limpiar los ${exportados.length} ya exportados`;
+    clipsCleanBtn.textContent = exportados.length === 1
+      ? "Limpiar el ya exportado"
+      : `Limpiar los ${exportados.length} ya exportados`;
     clipsCleanBtn.classList.remove("is-armed");
   }
 
@@ -406,7 +548,7 @@ function _renderClips() {
     img.alt = "";
     img.loading = "lazy";
     img.onerror = () => img.remove();
-    img.src = coverUrl(clip);
+    img.src = coverUrl(clip, 320);
     const play = document.createElement("button");
     play.type = "button";
     play.className = "clip-play";

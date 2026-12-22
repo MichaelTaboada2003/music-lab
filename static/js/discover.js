@@ -4,6 +4,7 @@
 // ============================================================
 
 import { apiGet, apiPost, escapeHtml, setStatus, refreshSongSelect, waitForJob } from "./api.js";
+import { normalizeText } from "./format.js";
 import { canciones, cargarListaCanciones } from "./player.js";
 import { studioSongSelect } from "./studio.js";
 
@@ -22,43 +23,54 @@ const playlistCrumb = document.getElementById("playlistCrumb");
 const playlistBackBtn = document.getElementById("playlistBackBtn");
 const playlistCrumbTitle = document.getElementById("playlistCrumbTitle");
 
-let currentAudioPreview = null;
+// Un solo elemento, dentro del documento: así la regla "un sonido a la vez" y el
+// cambio de vista también lo detienen.
+const previewAudio = document.createElement("audio");
+previewAudio.hidden = true;
+previewAudio.volume = 0.5;
+document.body.appendChild(previewAudio);
 let currentPreviewBtn = null;
 
 // ---- Helpers ----------------------------------------------------------------
 
 function playPreview(url, btnElement) {
-  if (currentAudioPreview) {
-    currentAudioPreview.pause();
-    if (currentPreviewBtn) currentPreviewBtn.classList.remove("playing");
-  }
-  if (!url) return;
-  if (currentPreviewBtn === btnElement) {
-    currentPreviewBtn = null;
-    currentAudioPreview = null;
-    return;
-  }
-  currentAudioPreview = new Audio(url);
-  currentAudioPreview.volume = 0.5;
+  const stopping = currentPreviewBtn === btnElement;
+  previewAudio.pause(); // el evento "pause" limpia el botón anterior
+  if (!url || stopping) return;
   currentPreviewBtn = btnElement;
-  currentPreviewBtn.classList.add("playing");
-  currentAudioPreview.play().catch((e) => console.error("Error preview", e));
-  currentAudioPreview.onended = () => {
-    if (currentPreviewBtn) currentPreviewBtn.classList.remove("playing");
-    currentPreviewBtn = null;
-    currentAudioPreview = null;
-  };
+  btnElement.classList.add("playing");
+  previewAudio.src = url;
+  previewAudio.play().catch(_clearPreview);
 }
 
-export function isInLibrary(title) {
-  const t = (title || "").trim().toLowerCase();
-  if (!t) return false;
-  return canciones.some((c) => {
-    const terms = [c.title, c.artist, c.stem]
-      .filter(Boolean)
-      .join(" ")
-      .toLowerCase();
-    return terms.includes(t) || t.includes(terms);
+function _clearPreview() {
+  currentPreviewBtn?.classList.remove("playing");
+  currentPreviewBtn = null;
+}
+
+previewAudio.addEventListener("pause", _clearPreview);
+previewAudio.addEventListener("ended", _clearPreview);
+
+/** Título comparable: sin tildes, sin "(feat. X)" ni "- Remastered 2011". */
+function _titleKey(value) {
+  return normalizeText(value)
+    .replace(/[([](?:feat|ft|with|con)\b[^)\]]*[)\]]/g, " ")
+    .replace(/\s-\s.*(?:remaster|version|edit).*$/, " ")
+    .replace(/[^a-z0-9ñ]+/g, " ")
+    .trim();
+}
+
+/** Coincide el título completo y, si se conocen ambos, algún artista. Buscar el
+ *  título "dentro de" otro daba por descargada "Uno" al tener "Veintiuno". */
+export function isInLibrary(title, artists = "") {
+  const wanted = _titleKey(title);
+  if (!wanted) return false;
+  const names = artists.split(",").map(normalizeText).filter(Boolean);
+  return canciones.some((song) => {
+    const words = ` ${_titleKey(`${song.title} ${song.stem}`)} `;
+    if (_titleKey(song.title) !== wanted && !words.includes(` ${wanted} `)) return false;
+    const owner = normalizeText(`${song.artist} ${song.stem}`);
+    return !names.length || names.some((name) => owner.includes(name));
   });
 }
 
@@ -68,10 +80,18 @@ export async function downloadFromSpotify(btn, title, artists) {
   btn.title = "";
   let requestErr = null;
   try {
+    const artist = artists.split(",")[0].trim();
     const { job_id } = await apiPost("/api/descargar", {
       url: `ytsearch:${title} ${artists} audio`,
+      // Sin nombre, el archivo heredaba el título del video de YouTube.
+      nombre: artist ? `${artist} - ${title}` : title,
+      titulo: title,
+      artista: artists,
     });
-    await waitForJob(job_id);
+    await waitForJob(job_id, (job) => {
+      const pct = job.progress?.pct;
+      btn.textContent = pct ? `Descargando ${Math.round(pct)}%` : "Descargando…";
+    });
   } catch (e) {
     requestErr = e;
   }
@@ -79,7 +99,7 @@ export async function downloadFromSpotify(btn, title, artists) {
   // Verificación real: aunque haya habido error, ¿aparece la canción?
   await cargarListaCanciones();
   refreshSongSelect(studioSongSelect);
-  if (isInLibrary(title)) {
+  if (!requestErr || isInLibrary(title, artists)) {
     btn.textContent = "En tu biblioteca";
     btn.classList.add("in-lib");
     btn.title = "";
@@ -178,7 +198,7 @@ function showSpotifyPermissions() {
 }
 
 function showSpotifyError(message) {
-  const notRegistered = /may not be registered|not registered/i.test(message);
+  const notRegistered = /no está autorizada en la aplicación/.test(message);
   if (notRegistered) {
     renderSpotifyState({
       tone: "warn",
@@ -220,9 +240,9 @@ async function _withSpotifyAuth(fn) {
   try {
     await fn();
   } catch (err) {
-    if (/401|iniciado sesión|expirada/i.test(err.message)) {
+    if (err.status === 401) {
       showSpotifyLogin();
-    } else if (/403/i.test(err.message)) {
+    } else if (err.status === 403 && !/no está autorizada/.test(err.message)) {
       showSpotifyPermissions();
     } else {
       showSpotifyError(err.message);
@@ -293,10 +313,15 @@ async function loadPlaylists() {
   });
 }
 
+function _tracksLabel(total) {
+  return `${total} ${total === 1 ? "canción" : "canciones"}`;
+}
+
 function _renderPlaylistCard(pl) {
   const img = pl.images?.[0]?.url || "";
   const owner = pl.owner?.display_name || "";
-  const card = document.createElement("div");
+  const card = document.createElement("button");
+  card.type = "button";
   card.className = "spotify-card playlist-card";
   card.innerHTML = `
     <div class="spotify-img-container">
@@ -319,13 +344,14 @@ async function _openPlaylist(pl) {
 
   setStatus(spotifyStatus, "Cargando canciones…");
   await _withSpotifyAuth(async () => {
-    const res = await apiGet(`/api/spotify/playlist/${pl.id}/tracks`);
+    const res = await apiGet(`/api/spotify/playlist/${encodeURIComponent(pl.id)}/tracks`);
     const tracks = (res.items || [])
       .map((it) => it.track)
       .filter((t) => t && t.id);
     const total = res.total ?? tracks.length;
     meta.textContent =
-      `${total} ${total === 1 ? "canción" : "canciones"}` +
+      _tracksLabel(total) +
+      (tracks.length < total ? ` (se muestran ${tracks.length})` : "") +
       (pl.owner?.display_name ? ` · por ${pl.owner.display_name}` : "");
     if (!tracks.length) {
       setStatus(spotifyStatus, "Esta playlist está vacía.");
@@ -368,18 +394,18 @@ function renderCardsInto(container, tracks) {
     const artists = (track.artists || []).map((a) => a.name).join(", ");
     const title = track.name || "";
     const previewUrl = track.preview_url;
-    const inLib = isInLibrary(title);
+    const inLib = isInLibrary(title, artists);
 
     const card = document.createElement("div");
     card.className = "spotify-card";
     card.innerHTML = `
       <div class="spotify-img-container">
         ${imgUrl ? `<img src="${escapeHtml(imgUrl)}" class="spotify-img" alt="" loading="lazy">` : ""}
-        ${previewUrl ? `<div class="spotify-preview-overlay"><button class="spotify-preview-btn" title="Adelanto">${playSvg}</button></div>` : ""}
+        ${previewUrl ? `<div class="spotify-preview-overlay"><button type="button" class="spotify-preview-btn" title="Adelanto" aria-label="Escuchar adelanto de ${escapeHtml(title)}">${playSvg}</button></div>` : ""}
       </div>
       <div class="spotify-title" title="${escapeHtml(title)}">${escapeHtml(title)}</div>
       <div class="spotify-artist" title="${escapeHtml(artists)}">${escapeHtml(artists)}</div>
-      <button class="btn-download-spotify${inLib ? " in-lib" : ""}">${inLib ? "En tu biblioteca" : "Descargar al Lab"}</button>
+      <button type="button" class="btn-download-spotify${inLib ? " in-lib" : ""}">${inLib ? "En tu biblioteca" : "Descargar al Lab"}</button>
     `;
 
     const previewBtn = card.querySelector(".spotify-preview-btn");
@@ -405,8 +431,10 @@ function renderCardsInto(container, tracks) {
 discoverTabs.forEach((tab) => {
   tab.addEventListener("click", () => {
     document.querySelector(".discover-tabs").style.display = "";
-    discoverTabs.forEach((t) => t.classList.remove("active"));
-    tab.classList.add("active");
+    discoverTabs.forEach((t) => {
+      t.classList.toggle("active", t === tab);
+      t.setAttribute("aria-pressed", String(t === tab));
+    });
     const src = tab.dataset.src;
     if (src === "recap") loadRecap();
     else if (src === "playlists") loadPlaylists();

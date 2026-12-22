@@ -3,6 +3,7 @@
 from fastapi import APIRouter
 
 from audio_quality import analyze_audio, get_cached_quality
+from library_metadata import get_metadata
 
 from ..jobs import start_job
 from ..utils import find_song
@@ -24,4 +25,5 @@ def api_analyze_audio_quality(stem: str):
     def task(progress_cb):
         return analyze_audio(song, progress_cb=progress_cb)
 
-    return {"job_id": start_job(task, key=f"soundcheck:{stem}")}
+    return {"job_id": start_job(task, key=f"soundcheck:{stem}", kind="soundcheck", stem=stem,
+                                label=get_metadata(song)["title"])}

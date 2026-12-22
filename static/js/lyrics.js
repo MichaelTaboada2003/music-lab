@@ -4,7 +4,8 @@
 // ============================================================
 
 import { apiGet, apiPost, setStatus, refreshSongSelect } from "./api.js";
-import { cargarListaCanciones } from "./player.js";
+import { biblioteca, cargarListaCanciones, playStem } from "./player.js";
+import { downloadFrom } from "./ui.js";
 
 export const lyricsSongSelect = document.getElementById("lyricsSongSelect");
 const lyricsTextarea = document.getElementById("lyricsTextarea");
@@ -13,6 +14,88 @@ const lyricsFindBtn = document.getElementById("lyricsFindBtn");
 const lyricsStatus = document.getElementById("lyricsStatus");
 const kindInputs = document.querySelectorAll('input[name="lyricsSongKind"]');
 const lyricsSongLabel = document.getElementById("lyricsSongLabel");
+
+const lyricsStats = document.getElementById("lyricsStats");
+const lyricsDirty = document.getElementById("lyricsDirty");
+const lyricsCleanBtn = document.getElementById("lyricsCleanBtn");
+const lyricsPlayBtn = document.getElementById("lyricsPlayBtn");
+const lyricsExport = document.getElementById("lyricsExport");
+const lyricsExportHint = document.getElementById("lyricsExportHint");
+
+// Texto tal como está en el servidor: lo que difiera de él está sin guardar.
+let guardado = "";
+let stemActual = "";
+// Lo escrito y no guardado de cada canción: cambiar en el selector no lo pierde.
+const borradores = new Map();
+
+const _sinGuardar = () => Boolean(stemActual) && lyricsTextarea.value.trim() !== guardado.trim();
+
+function _renderEditor() {
+  const texto = lyricsTextarea.value;
+  const versos = texto.split("\n").filter((linea) => linea.trim()).length;
+  const estrofas = texto.split(/\n\s*\n/).filter((bloque) => bloque.trim()).length;
+  const palabras = texto.split(/\s+/).filter(Boolean).length;
+  [["versos", versos], ["estrofas", estrofas], ["palabras", palabras]].forEach(([clave, valor]) => {
+    lyricsStats.querySelector(`[data-stat="${clave}"]`).textContent = valor.toLocaleString("es");
+  });
+  const pendiente = _sinGuardar();
+  lyricsDirty.hidden = !pendiente;
+  lyricsSaveBtn.disabled = !stemActual || !pendiente || !texto.trim();
+  lyricsCleanBtn.disabled = !texto.trim() || _limpiar(texto) === texto;
+  const cancion = biblioteca.find((item) => item.stem === stemActual);
+  const exportable = Boolean(cancion?.tiene_sync) && !pendiente;
+  lyricsExport.querySelectorAll("button").forEach((boton) => { boton.disabled = !exportable; });
+  lyricsExportHint.textContent = exportable
+    ? "Con los tiempos del karaoke, para otro reproductor o editor de video."
+    : cancion?.tiene_sync ? "Guarda los cambios para exportar la letra con tiempos."
+      : "Disponible cuando la canción esté sincronizada.";
+  lyricsPlayBtn.disabled = !cancion || cancion.kind === "clip";
+}
+
+/** Quita lo que traen las letras copiadas de la web y no se canta. */
+function _limpiar(texto) {
+  return texto
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((linea) => linea
+      .replace(/\[\d+:\d+(?:[.:]\d+)?\]/g, "") // tiempos de un .lrc
+      .replace(/^\s*[[(](?:verso?|verse|coro|chorus|estribillo|hook|intro|outro|puente|bridge|pre-?coro|pre-?chorus|refr[aá]n|interludio|instrumental)\b[^\])]*[\])]\s*:?\s*$/i, "")
+      .replace(/\s+/g, " ")
+      .trim())
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+function _guardarBorrador() {
+  if (!stemActual) return;
+  if (_sinGuardar()) borradores.set(stemActual, lyricsTextarea.value);
+  else borradores.delete(stemActual);
+}
+
+lyricsTextarea.addEventListener("input", () => { _guardarBorrador(); _renderEditor(); });
+lyricsCleanBtn.addEventListener("click", () => {
+  lyricsTextarea.value = _limpiar(lyricsTextarea.value);
+  _guardarBorrador();
+  _renderEditor();
+  setStatus(lyricsStatus, "Texto limpio. Revísalo y guarda los cambios.");
+});
+lyricsPlayBtn.addEventListener("click", () => playStem(stemActual));
+lyricsExport.addEventListener("click", (event) => {
+  const formato = event.target.closest("[data-format]")?.dataset.format;
+  if (formato) downloadFrom(`/api/karaoke/${encodeURIComponent(stemActual)}/exportar?formato=${formato}`);
+});
+// ⌘S / Ctrl+S guarda la letra en vez de la página.
+document.addEventListener("keydown", (event) => {
+  if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "s") return;
+  if (document.body.dataset.activeView !== "lyrics") return;
+  event.preventDefault();
+  if (!lyricsSaveBtn.disabled) lyricsSaveBtn.click();
+});
+window.addEventListener("beforeunload", (event) => {
+  if (borradores.size) event.preventDefault();
+});
+window.addEventListener("music-lab:library", _renderEditor);
 
 /** "song" (canciones completas) o "clip" (recortes). */
 function selectedKind() {
@@ -32,10 +115,14 @@ export function refreshLyricsSongs() {
 }
 
 export async function onLyricsSongChange() {
+  _guardarBorrador();
   const stem = lyricsSongSelect.value;
+  stemActual = stem;
+  lyricsTextarea.disabled = !stem;
   if (!stem) {
+    guardado = "";
     lyricsTextarea.value = "";
-    lyricsSaveBtn.disabled = true;
+    _renderEditor();
     lyricsFindBtn.disabled = true;
     setStatus(
       lyricsStatus,
@@ -45,18 +132,23 @@ export async function onLyricsSongChange() {
     );
     return;
   }
-  lyricsSaveBtn.disabled = false;
+  // Hasta que llegue la respuesta no hay nada que comparar ni que guardar.
+  guardado = "";
+  lyricsTextarea.value = "";
+  _renderEditor();
   lyricsFindBtn.disabled = false;
   try {
     const data = await apiGet(`/api/letra/${encodeURIComponent(stem)}`);
     // Si se cambió de canción mientras llegaba, esta respuesta ya no aplica.
     if (lyricsSongSelect.value !== stem) return;
-    lyricsTextarea.value = data.texto || "";
+    guardado = data.texto || "";
+    const borrador = borradores.get(stem);
+    lyricsTextarea.value = borrador ?? guardado;
+    _renderEditor();
     setStatus(
       lyricsStatus,
-      data.existe
-        ? "Letra cargada."
-        : "Esta canción todavía no tiene letra guardada."
+      borrador !== undefined ? "Recuperamos los cambios que no habías guardado."
+        : data.existe ? "" : "Esta canción todavía no tiene letra guardada."
     );
   } catch (e) {
     setStatus(lyricsStatus, `Error: ${e.message}`, "error");
@@ -77,12 +169,16 @@ export async function openLyricsFor(stem, kind = "song") {
 }
 
 async function _saveLyrics(stem, message = "Letra guardada.") {
+  const texto = lyricsTextarea.value;
   lyricsSaveBtn.disabled = true;
   try {
-    await apiPost(`/api/letra/${encodeURIComponent(stem)}`, {
-      texto: lyricsTextarea.value,
-    });
-    setStatus(lyricsStatus, message, "ok");
+    const result = await apiPost(`/api/letra/${encodeURIComponent(stem)}`, { texto });
+    if (stem === stemActual) guardado = texto;
+    borradores.delete(stem);
+    const karaoke = result.cache_invalidada
+      ? " Cambiaron las palabras: vuelve a sincronizarla en «Video» para recuperar el karaoke."
+      : result.sync_conservada ? " El karaoke conserva sus tiempos." : "";
+    setStatus(lyricsStatus, message + karaoke, "ok");
     cargarListaCanciones();
     // Refrescar el select del estudio para que aparezca la marca · letra
     const { studioSongSelect } = await import("./studio.js");
@@ -90,7 +186,7 @@ async function _saveLyrics(stem, message = "Letra guardada.") {
   } catch (e) {
     setStatus(lyricsStatus, `Error: ${e.message}`, "error");
   } finally {
-    lyricsSaveBtn.disabled = false;
+    _renderEditor();
   }
 }
 
@@ -114,6 +210,8 @@ lyricsFindBtn.addEventListener("click", async () => {
     }
     const origen = [found.titulo, found.artista].filter(Boolean).join(" — ");
     lyricsTextarea.value = found.texto;
+    _guardarBorrador();
+    _renderEditor();
     if (teniaTexto) {
       // Había una letra escrita: no se pisa en disco sin que la revises.
       setStatus(lyricsStatus, `Letra encontrada (${origen}). Sustituye a la que había: revísala y pulsa «Guardar letra».`);
@@ -126,3 +224,5 @@ lyricsFindBtn.addEventListener("click", async () => {
     lyricsFindBtn.disabled = !lyricsSongSelect.value;
   }
 });
+
+_renderEditor();

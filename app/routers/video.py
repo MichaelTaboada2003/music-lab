@@ -7,14 +7,13 @@ Endpoints del generador de video estilo TikTok.
   - GET  /api/videos/{name}/download    → descarga el mp4
   - POST /api/videos/{name}/rename      → renombra
   - POST /api/videos/{name}/reveal      → lo muestra en el Finder (macOS)
-  - DELETE /api/videos/{name}           → lo elimina
+  - DELETE /api/videos/{name}           → lo mueve a la papelera
 """
 
 import io
 import json
 import subprocess
 import sys
-from functools import lru_cache
 from pathlib import Path
 from typing import Literal, Optional
 
@@ -25,7 +24,9 @@ from pydantic import BaseModel, Field
 from PIL import Image
 
 import lyric_styles
+import library_manager
 import library_metadata
+import media_probe
 import tiktok_generator
 import video_library
 from library_artwork import resolve_cover
@@ -65,6 +66,11 @@ def api_generar_video(stem: str, payload: VideoRequest):
     lp = lyrics_path_for(stem)
     if not lp.is_file():
         raise HTTPException(400, "Esta canción no tiene letra guardada todavía.")
+    duration = media_probe.duration(song)
+    start = payload.start_time or 0.0
+    end = payload.end_time if payload.end_time is not None else duration
+    if start < 0 or (end is not None and end - start < 0.5) or (duration and start >= duration):
+        raise HTTPException(400, "El fragmento no es válido: revisa el inicio y el fin.")
 
     default_suffix = (
         "reproductor"
@@ -89,12 +95,16 @@ def api_generar_video(stem: str, payload: VideoRequest):
     output_name = (payload.nombre_salida or f"{stem} - {default_suffix}").strip()
     if Path(output_name).name != output_name:
         raise HTTPException(400, "El nombre de salida no puede incluir carpetas.")
-    output_name = Path(output_name).stem.strip()
-    if not output_name:
+    # Solo se quita la extensión .mp4: cortar por el último punto dejaba
+    # "Tema (feat. Sech) - reproductor" en "Tema (feat".
+    if output_name.lower().endswith(".mp4"):
+        output_name = output_name[:-4].strip()
+    if not output_name or output_name.startswith("."):
         raise HTTPException(400, "El nombre de salida no es válido.")
     output_path = VIDEOS_DIR / f"{output_name}.mp4"
 
     clock_offset, clock_total = _audio_clock(song)
+    titulo = (payload.titulo or "").strip() or library_metadata.get_metadata(song)["title"]
 
     def _tarea(progress_cb):
         tiktok_generator.create_tiktok_video(
@@ -102,7 +112,7 @@ def api_generar_video(stem: str, payload: VideoRequest):
             language=payload.language, model=payload.model,
             force_sync=payload.force_sync,
             start_time=payload.start_time, end_time=payload.end_time,
-            title=payload.titulo or stem, artist=payload.artista,
+            title=titulo, artist=payload.artista,
             vad=vad_value(payload.vad), separate_vocals=payload.separate_vocals,
             layout_style=payload.layout_style, audio_volume=audio_volume,
             lyric_style=payload.lyric_style, lyric_flow=payload.lyric_flow,
@@ -119,6 +129,7 @@ def api_generar_video(stem: str, payload: VideoRequest):
              f"{payload.lyric_style}:{payload.lyric_flow}:{payload.theme}:"
              f"{payload.font_family}:{payload.font_size}:{payload.bg_color}:{payload.text_color}:"
              f"{payload.start_time}:{payload.end_time}"),
+        kind="video", label=output_name, stem=stem, heavy=True,
     )
     return {"job_id": job_id}
 
@@ -174,7 +185,9 @@ def api_video_rename(name: str, payload: RenameRequest):
     target = VIDEOS_DIR / f"{new_stem}.mp4"
     if target == path:
         return video_library.describe(path)
-    if target.exists():
+    # En macOS "Tema" y "tema" son el mismo archivo: cambiar solo las
+    # mayúsculas no es un choque.
+    if target.exists() and not target.samefile(path):
         raise HTTPException(409, "Ya existe un video con ese nombre.")
     path.rename(target)
     video_library.forget(path)
@@ -193,9 +206,12 @@ def api_video_reveal(name: str):
 @router.delete("/api/videos/{name}")
 def api_video_delete(name: str):
     path = _video_path(name)
-    path.unlink()
+    try:
+        entry = library_manager.delete_video(path)
+    except library_manager.LibraryError as exc:
+        raise HTTPException(exc.status, str(exc)) from exc
     video_library.forget(path)
-    return {"status": "ok"}
+    return {"status": "ok", "entry": entry}
 
 
 _SYNC_STANZAS: dict = {}
@@ -209,22 +225,15 @@ def _stanzas_for(stem: str):
     stamp = path.stat().st_mtime_ns
     cached = _SYNC_STANZAS.get(stem)
     if cached is None or cached[0] != stamp:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise HTTPException(409, "La sincronización está dañada. Vuelve a crearla.") from exc
         cached = (stamp, data.get("stanzas") or [])
+        while len(_SYNC_STANZAS) >= 8:  # basta con las últimas canciones editadas
+            _SYNC_STANZAS.pop(next(iter(_SYNC_STANZAS)), None)
         _SYNC_STANZAS[stem] = cached
     return cached[1]
-
-
-@lru_cache(maxsize=64)
-def _probe_seconds(path: str, mtime_ns: int) -> Optional[float]:
-    try:
-        out = subprocess.run(
-            ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "json", path],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=10,
-        )
-        return float(json.loads(out.stdout)["format"]["duration"]) if out.returncode == 0 else None
-    except Exception:
-        return None
 
 
 def _audio_clock(song: Path) -> tuple[float, Optional[float]]:
@@ -233,7 +242,7 @@ def _audio_clock(song: Path) -> tuple[float, Optional[float]]:
     span = library_metadata.clip_span(song.stem)
     if span:
         return span
-    return 0.0, _probe_seconds(str(song), song.stat().st_mtime_ns)
+    return 0.0, media_probe.duration(song)
 
 
 @router.get("/api/video/{stem}/frame")

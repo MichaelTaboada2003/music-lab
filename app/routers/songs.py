@@ -5,14 +5,18 @@ Endpoints de canciones y letras:
   - GET  /api/letra/{stem}         → obtener texto de la letra
   - POST /api/letra/{stem}         → guardar/actualizar letra
   - POST /api/canciones/{stem}/recortar → recorta un fragmento como copia nueva
+  - GET  /api/canciones/{stem}/onda → forma de onda para dibujarla
+  - GET  /api/canciones/{stem}/archivo → descarga el audio original
 """
 
 import json
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Optional
+from urllib.parse import quote
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
@@ -20,15 +24,22 @@ from audio_downloader import is_url, resolve_audio_source
 from audio_trim import MIN_DURATION, probe_duration, trim_audio
 import clip_lyrics
 import lyrics_catalog
-from library_metadata import clip_span, get_metadata, mark_as_clip, save_metadata
-from library_artwork import apply_custom_cover, invalidate_cover, resolve_cover, search_catalog_covers
-from lyrics_sync import sync_cache_is_current
+import media_probe
+import waveform
+from library_metadata import clip_span, get_metadata, mark_as_clip, save_metadata, set_favorite
+from library_artwork import (
+    apply_custom_cover, has_manual_cover, invalidate_cover, resolve_cover, search_catalog_covers, thumbnail,
+)
+from lyrics_sync import (
+    _atomic_json_write, _lyrics_signature, parse_lyrics_file, quality_from_stanzas, retext_sync,
+    sync_cache_is_current,
+)
 
 from ..config import CANCIONES_DIR, VIDEOS_DIR
 from ..jobs import start_job
 from ..utils import (
     cached_stem_is_current, find_song, instrumental_path_for, list_songs, lyrics_path_for, obtener_duracion,
-    sync_cache_path_for, vocals_path_for,
+    sync_cache_path_for, vocals_path_for, write_text_atomic,
 )
 
 router = APIRouter(tags=["songs"])
@@ -91,13 +102,15 @@ def _song_entry(p, video_stems=()) -> dict:
         "nombre": p.name,
         "stem": p.stem,
         "duracion": obtener_duracion(p),
+        "segundos": media_probe.duration(p),
+        "agregada": p.stat().st_mtime,
         **metadata,
         "tiene_letra": lyrics_path_for(p.stem).is_file(),
         "tiene_sync": _has_playable_sync(p),
         "tiene_pista": has_pista,
-        "pista_url": f"/vocals/{inst_path.name}" if has_pista else None,
+        "pista_url": f"/vocals/{quote(inst_path.name)}" if has_pista else None,
         "tiene_vocals": has_vocals,
-        "vocals_url": f"/vocals/{voc_path.name}" if has_vocals else None,
+        "vocals_url": f"/vocals/{quote(voc_path.name)}" if has_vocals else None,
         **extra,
     }
 
@@ -108,7 +121,17 @@ def api_canciones():
     # tarda lo que el archivo más lento, no la suma. Después todo sale de cache.
     with ThreadPoolExecutor(max_workers=8) as pool:
         videos = _video_stems()
-        return {"canciones": list(pool.map(lambda song: _song_entry(song, videos), list_songs()))}
+        canciones = [entry for entry in pool.map(
+            lambda song: _entry_or_none(song, videos), list_songs()) if entry]
+    media_probe.flush()
+    return {"canciones": canciones}
+
+
+def _entry_or_none(song, videos) -> dict | None:
+    try:
+        return _song_entry(song, videos)
+    except FileNotFoundError:
+        return None  # se borró mientras se listaba
 
 
 def _duration_or_none(song) -> float | None:
@@ -121,23 +144,32 @@ def _duration_or_none(song) -> float | None:
 class DescargaRequest(BaseModel):
     url: str
     nombre: Optional[str] = None
+    # Los conoce quien descarga desde un catálogo; evitan adivinarlos del nombre.
+    titulo: Optional[str] = None
+    artista: Optional[str] = None
 
 
 @router.post("/api/descargar")
 def api_descargar(payload: DescargaRequest):
     if not is_url(payload.url):
         raise HTTPException(400, "La fuente debe ser una URL válida (YouTube, etc.)")
+
     def task(progress_cb):
-        progress_cb("Descargando y convirtiendo audio", None)
+        progress_cb("Buscando el audio", None)
+        antes = {p.name for p in list_songs()}
         resultado = resolve_audio_source(
             payload.url, output_dir=str(CANCIONES_DIR),
-            filename=payload.nombre or None,
+            filename=(payload.nombre or "").strip() or None,
+            progress_cb=progress_cb,
         )
+        ya_existia = resultado.name in antes
+        if payload.titulo and payload.titulo.strip() and not ya_existia:
+            save_metadata(resultado.stem, payload.titulo, payload.artista or "")
         # La letra llega con la canción; si el catálogo no la tiene o no hay
         # red, la descarga sigue siendo válida.
         letra = None
         try:
-            progress_cb("Buscando la letra", None)
+            progress_cb("Buscando la letra", 96)
             letra = lyrics_catalog.save_for_song(
                 resultado, lyrics_path_for(resultado.stem), _duration_or_none(resultado))
         except Exception:
@@ -145,16 +177,21 @@ def api_descargar(payload: DescargaRequest):
         progress_cb("Actualizando biblioteca", 100)
         return {
             "archivo": resultado.name,
+            "stem": resultado.stem,
+            "ya_existia": ya_existia,
             "letra": bool(letra),
             "letra_con_tiempos": bool(letra and letra["con_tiempos"]),
         }
 
     key = f"download:{payload.url}:{payload.nombre or ''}"
-    return {"job_id": start_job(task, key=key)}
+    return {"job_id": start_job(task, key=key, kind="descarga",
+                                label=(payload.nombre or "").strip() or payload.url)}
 
 
 @router.get("/api/letra/{stem}")
 def api_obtener_letra(stem: str):
+    if Path(stem).name != stem or stem.startswith("."):
+        raise HTTPException(404, "Canción no encontrada")
     path = lyrics_path_for(stem)
     if not path.is_file():
         return {"existe": False, "texto": ""}
@@ -201,13 +238,39 @@ def api_guardar_metadata(stem: str, payload: MetadataRequest):
         metadata = save_metadata(song.stem, payload.title, payload.artist)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
-    invalidate_cover(song)
-    resolve_cover(song)
+    if not has_manual_cover(song):
+        invalidate_cover(song)
+        resolve_cover(song)
     return {"status": "ok", "metadata": metadata}
 
 
+class FavoritaRequest(BaseModel):
+    favorita: bool
+
+
+@router.post("/api/canciones/{stem}/favorita")
+def api_favorita(stem: str, payload: FavoritaRequest):
+    set_favorite(find_song(stem).stem, payload.favorita)
+    return {"favorita": payload.favorita}
+
+
+@router.get("/api/canciones/{stem}/onda")
+def api_onda(stem: str):
+    song = find_song(stem)
+    try:
+        return {"picos": waveform.waveform_for(song), "duracion": media_probe.duration(song)}
+    except RuntimeError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@router.get("/api/canciones/{stem}/archivo")
+def api_archivo(stem: str):
+    song = find_song(stem)
+    return FileResponse(song, filename=song.name)
+
+
 @router.get("/api/canciones/{stem}/cover")
-def api_cover_cancion(stem: str):
+def api_cover_cancion(stem: str, size: Optional[int] = Query(default=None, ge=16, le=2000)):
     song = find_song(stem)
     cover = resolve_cover(song)
     if not cover:
@@ -218,6 +281,8 @@ def api_cover_cancion(stem: str):
             404, "No hay carátula disponible",
             headers={"Cache-Control": "no-store"},
         )
+    if size:
+        cover = thumbnail(song, cover, size)
     return FileResponse(
         cover,
         media_type="image/jpeg",
@@ -263,14 +328,17 @@ def api_apply_cover(stem: str, payload: CoverApplyRequest):
 @router.post("/api/canciones/{stem}/cover/upload")
 async def api_upload_cover(stem: str, request: Request):
     song = find_song(stem)
-    contents = await request.body()
-    if len(contents) > 10_000_000:
-        raise HTTPException(400, "La imagen es demasiado pesada (máximo 10MB).")
+    # Se corta en cuanto se pasa del límite, sin cargar antes todo en memoria.
+    contents = bytearray()
+    async for chunk in request.stream():
+        contents += chunk
+        if len(contents) > 10_000_000:
+            raise HTTPException(413, "La imagen es demasiado pesada (máximo 10MB).")
     if not contents:
         raise HTTPException(400, "No se recibieron datos de imagen.")
-    success = apply_custom_cover(song, image_data=contents)
+    success = await run_in_threadpool(apply_custom_cover, song, bytes(contents))
     if not success:
-        raise HTTPException(400, "El archivo subido no es una imagen válida (debe ser JPG o PNG).")
+        raise HTTPException(400, "El archivo subido no es una imagen válida (usa JPG, PNG o WebP).")
     return {"status": "ok"}
 
 
@@ -341,17 +409,50 @@ def api_recortar_cancion(stem: str, payload: RecorteRequest):
 
     key = (f"trim:{stem}:{payload.start}:{payload.end}:{nombre or ''}:"
            f"{payload.fade_in}:{payload.fade_out}")
-    return {"job_id": start_job(task, key=key)}
+    return {"job_id": start_job(task, key=key, kind="recorte", stem=stem,
+                                label=nombre or get_metadata(song)["title"])}
+
+
+def _carry_over_sync(song: Path, path: Path, cache_path: Path, texto: str) -> bool:
+    """Guarda `texto` conservando los tiempos si la edición no los altera.
+
+    Devuelve False si la letra cambió de verdad (la sincronización ya no vale)."""
+    try:
+        data = json.loads(cache_path.read_text(encoding="utf-8"))
+        if not sync_cache_is_current(data, str(song), str(path)):
+            return False
+    except (OSError, ValueError):
+        return False
+    write_text_atomic(path, texto)
+    stanzas = retext_sync(data, parse_lyrics_file(str(path)))
+    if stanzas is None:
+        return False
+    data["stanzas"] = stanzas
+    data["quality"] = quality_from_stanzas(stanzas)
+    data["lyrics_signature"] = _lyrics_signature(str(path))
+    data["lyrics_mtime"] = path.stat().st_mtime
+    _atomic_json_write(cache_path, data)
+    return True
 
 
 @router.post("/api/letra/{stem}")
 def api_guardar_letra(stem: str, payload: LetraRequest):
-    find_song(stem)  # 404 si no existe la canción
+    song = find_song(stem)  # 404 si no existe la canción
     path = lyrics_path_for(stem)
-    path.write_text(payload.texto.strip() + "\n", encoding="utf-8")
-    # Una palabra editada basta para desplazar toda la alineación posterior.
+    texto = payload.texto.replace("\r\n", "\n").strip()
+    if not texto:
+        raise HTTPException(400, "La letra está vacía.")
+    texto += "\n"
     cache_path = sync_cache_path_for(stem)
-    cache_invalidada = cache_path.is_file()
-    if cache_invalidada:
-        cache_path.unlink()
-    return {"status": "ok", "cache_invalidada": cache_invalidada}
+    if path.is_file() and path.read_text(encoding="utf-8") == texto:
+        return {"status": "ok", "cache_invalidada": False, "sin_cambios": True,
+                "sync_conservada": cache_path.is_file()}
+    if not cache_path.is_file():
+        write_text_atomic(path, texto)
+        return {"status": "ok", "cache_invalidada": False}
+    if _carry_over_sync(song, path, cache_path, texto):
+        return {"status": "ok", "cache_invalidada": False, "sync_conservada": True}
+    # Palabras añadidas o quitadas desplazan toda la alineación posterior.
+    write_text_atomic(path, texto)
+    cache_path.unlink(missing_ok=True)
+    return {"status": "ok", "cache_invalidada": True}

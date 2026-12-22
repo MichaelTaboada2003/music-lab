@@ -5,7 +5,9 @@
 //   · selección en lote, archivos sin canción y papelera con "Deshacer"
 // ============================================================
 
-import { formatBytes, relativeTime } from "./format.js";
+import { apiDelete, apiGet, apiPost as post } from "./api.js";
+import { formatBytes, normalizeText, relativeTime } from "./format.js";
+import { armConfirm, el, showToast as notify } from "./ui.js";
 import { enhanceSelect } from "./dropdown.js";
 import { refreshLibrary } from "./player.js";
 
@@ -19,12 +21,11 @@ const els = {
   bulk: $("mgBulk"), bulkCount: $("mgBulkCount"), bulkActions: $("mgBulkActions"), bulkClear: $("mgBulkClear"),
   confirm: $("mgConfirm"), confirmTitle: $("mgConfirmTitle"), confirmText: $("mgConfirmText"),
   confirmList: $("mgConfirmList"), confirmOk: $("mgConfirmOk"), confirmCancel: $("mgConfirmCancel"),
-  toast: $("mgToast"), toastText: $("mgToastText"), toastUndo: $("mgToastUndo"),
 };
 
 const COLUMNS = ["audio", "lyrics", "sync", "vocals", "instrumental"];
 const PART_LABEL = {
-  audio: "Audio", lyrics: "Letra", sync: "Sincronización", vocals: "Voz", instrumental: "Instrumental",
+  audio: "Audio", lyrics: "Letra", sync: "Sincronización", vocals: "Voz", instrumental: "Instrumental", video: "Video",
 };
 // Etiquetas cortas para la cabecera de la tabla (las largas no caben en la columna).
 const HEAD_LABEL = { audio: "Audio", lyrics: "Letra", sync: "Sync", vocals: "Voz", instrumental: "Instrumental" };
@@ -62,80 +63,34 @@ const stemSize = (song) => (song.parts.vocals?.size || 0) + (song.parts.instrume
 
 // ---- utilidades --------------------------------------------------------------
 
-function el(tag, className, text) {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text !== undefined) node.textContent = text;
-  return node;
-}
-
 const TRASH_ICON =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16"/><path d="M10 11v6M14 11v6"/><path d="M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12"/><path d="M9 7V4h6v3"/></svg>';
 
-async function request(path, options) {
-  const res = await fetch(path, options);
-  if (!res.ok) {
-    let detail = res.statusText;
-    try { detail = (await res.json()).detail || detail; } catch { /* sin JSON */ }
-    throw new Error(detail);
+// ---- estado del sistema: se consulta solo al desplegarlo
+
+const systemPanel = document.getElementById("mgSystemPanel");
+systemPanel?.addEventListener("toggle", async () => {
+  if (!systemPanel.open) return;
+  const list = document.getElementById("mgSystem");
+  const meta = document.getElementById("mgSystemMeta");
+  try {
+    const { herramientas, disco } = await apiGet("/api/sistema");
+    const missing = herramientas.filter((tool) => !tool.ok).length;
+    meta.textContent = missing ? `${missing} por revisar` : "Todo listo";
+    list.replaceChildren(...herramientas.map((tool) => {
+      const row = el("li", tool.ok ? "is-ok" : "is-missing");
+      row.append(el("strong", "", tool.nombre), el("span", "", tool.detalle));
+      return row;
+    }));
+    const row = el("li", disco.libre > 2e9 ? "is-ok" : "is-missing");
+    row.append(el("strong", "", "Disco"), el("span", "", `${formatBytes(disco.libre)} libres de ${formatBytes(disco.total)}`));
+    list.appendChild(row);
+  } catch (error) {
+    list.replaceChildren(el("li", "is-missing", `No se pudo consultar: ${error.message}`));
   }
-  return res.json();
-}
-
-const post = (path, body) => request(path, {
-  method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}),
 });
 
-/** Botón de dos pasos: el primer clic pide confirmación y el segundo ejecuta. */
-function armConfirm(button, label, action) {
-  let timer = null;
-  const original = button.innerHTML;
-  const reset = () => {
-    clearTimeout(timer);
-    button.classList.remove("confirming");
-    button.innerHTML = original;
-    button.dataset.armed = "";
-  };
-  button.addEventListener("click", (event) => {
-    event.stopPropagation();
-    if (button.dataset.armed === "1") {
-      reset();
-      action();
-      return;
-    }
-    button.dataset.armed = "1";
-    button.classList.add("confirming");
-    button.textContent = label;
-    timer = setTimeout(reset, 3200);
-  });
-  button.addEventListener("blur", reset);
-}
-
-// ---- toast con "Deshacer" ---------------------------------------------------
-
-let toastTimer = null;
-let toastUndo = null;
-
-function showToast(text, undo) {
-  clearTimeout(toastTimer);
-  els.toastText.textContent = text;
-  toastUndo = undo || null;
-  els.toastUndo.hidden = !undo;
-  els.toast.hidden = false;
-  requestAnimationFrame(() => els.toast.classList.add("show"));
-  toastTimer = setTimeout(hideToast, undo ? 10000 : 4500);
-}
-
-function hideToast() {
-  els.toast.classList.remove("show");
-  setTimeout(() => { if (!els.toast.classList.contains("show")) els.toast.hidden = true; }, 220);
-}
-
-els.toastUndo.addEventListener("click", async () => {
-  const undo = toastUndo;
-  hideToast();
-  if (undo) await undo();
-});
+const showToast = (text, undo) => notify(text, undo ? { action: { label: "Deshacer", run: undo } } : {});
 
 // ---- diálogo de confirmación -------------------------------------------------
 
@@ -168,7 +123,7 @@ els.confirm.addEventListener("click", (event) => { if (event.target === els.conf
 export async function loadManage() {
   if (!state.loaded) els.list.setAttribute("aria-busy", "true");
   try {
-    state.data = await request("/api/biblioteca");
+    state.data = await apiGet("/api/biblioteca");
     state.loaded = true;
     const known = new Set(state.data.songs.map((s) => s.stem));
     state.selected = new Set([...state.selected].filter((stem) => known.has(stem)));
@@ -258,7 +213,7 @@ async function bulkDelete(songs, parts, { title, text }) {
 
 function visibleSongs() {
   const filter = FILTERS.find(([key]) => key === state.filter) || FILTERS[0];
-  const q = state.query.trim().toLowerCase();
+  const q = normalizeText(state.query);
   return state.data.songs
     .filter(filter[2])
     .filter((s) => !q || `${s.title} ${s.artist} ${s.stem}`.toLowerCase().includes(q))
@@ -435,7 +390,7 @@ function buildRow(song) {
   const img = el("img");
   img.alt = "";
   img.loading = "lazy";
-  img.src = `/api/canciones/${encodeURIComponent(song.stem)}/cover`;
+  img.src = `/api/canciones/${encodeURIComponent(song.stem)}/cover?size=96`;
   img.addEventListener("error", () => img.remove());
   cover.append(el("span", "", (song.title || "?").trim().slice(0, 1).toUpperCase()), img);
   const copy = el("div", "mg-song-copy");
@@ -570,7 +525,7 @@ function renderTrash() {
   empty.type = "button";
   armConfirm(empty, "¿Vaciar para siempre?", async () => {
     try {
-      const result = await request("/api/biblioteca/papelera", { method: "DELETE" });
+      const result = await apiDelete("/api/biblioteca/papelera");
       await loadManage();
       showToast(`Papelera vaciada · ${formatBytes(result.freed)} liberados`);
     } catch (e) {
@@ -598,7 +553,7 @@ function renderTrash() {
     purge.innerHTML = TRASH_ICON;
     armConfirm(purge, "¿Para siempre?", async () => {
       try {
-        await request(`/api/biblioteca/papelera/${encodeURIComponent(entry.id)}`, { method: "DELETE" });
+        await apiDelete(`/api/biblioteca/papelera/${encodeURIComponent(entry.id)}`);
         await loadManage();
       } catch (e) {
         showToast(`No se pudo eliminar: ${e.message}`);

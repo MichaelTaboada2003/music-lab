@@ -2,16 +2,21 @@
 <html lang="es">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>Music Lab</title>
+  <meta name="description" content="Tu biblioteca de música con letra sincronizada, karaoke, recortes y videos.">
+  <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/favicon.ico" type="image/svg+xml">
   <meta name="theme-color" content="#0c0c0e">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+  <!-- Sin bloquear el primer pintado: sin red, la app arranca igual con la fuente del sistema. -->
+  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+  <noscript><link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet"></noscript>
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body data-active-view="player">
+  <a class="skip-link" href="#content">Saltar al contenido</a>
   <div class="app-shell">
     <div class="bg-artwork" aria-hidden="true">
       <img class="bg-artwork-layer is-active" alt="" />
@@ -22,43 +27,44 @@
     <div class="bg-grain" aria-hidden="true"></div>
     
     <!-- Barra lateral de navegación -->
-    <nav class="sidebar">
+    <nav class="sidebar" aria-label="Secciones">
       <div class="brand">
-        <svg viewBox="0 0 24 24" width="28" height="28" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" style="margin-right:8px; vertical-align:middle"><path d="M9 18V5l12-2v13"></path><circle cx="6" cy="18" r="3"></circle><circle cx="18" cy="16" r="3"></circle></svg>
+        <svg viewBox="0 0 24 24" width="28" height="28" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l12-2v13"></path><circle cx="6" cy="18" r="3"></circle><circle cx="18" cy="16" r="3"></circle></svg>
         Music Lab
       </div>
 
       <button class="command-open" id="commandOpenBtn" type="button" title="Buscar canciones y acciones">
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><line x1="20" y1="20" x2="16.2" y2="16.2"></line></svg>
         <span>Buscar</span>
-        <kbd>⌘K</kbd>
+        <kbd data-mod>⌘K</kbd>
       </button>
 
       <div class="nav-group-label">Biblioteca</div>
       <button class="nav-item active" data-view="player">
-        <svg viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" style="margin-right:8px; vertical-align:middle; margin-top:-2px"><circle cx="12" cy="12" r="10"></circle><polygon points="10 8 16 12 10 16 10 8"></polygon></svg> Reproductor
+        <svg viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><polygon points="10 8 16 12 10 16 10 8"></polygon></svg> Reproductor
       </button>
 
       <button class="nav-item" data-view="manage">
-        <svg viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" style="margin-right:8px; vertical-align:middle; margin-top:-2px"><line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line><line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line><line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line><line x1="1" y1="14" x2="7" y2="14"></line><line x1="9" y1="8" x2="15" y2="8"></line><line x1="17" y1="16" x2="23" y2="16"></line></svg> Administrar
+        <svg viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line><line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line><line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line><line x1="1" y1="14" x2="7" y2="14"></line><line x1="9" y1="8" x2="15" y2="8"></line><line x1="17" y1="16" x2="23" y2="16"></line></svg> Administrar
       </button>
 
       <div class="nav-group-label">Estudio</div>
       <button class="nav-item" data-view="lyrics">
-        <svg viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" style="margin-right:8px; vertical-align:middle; margin-top:-2px"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg> Letras
+        <svg viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg> Letras
       </button>
       <button class="nav-item" data-view="trim">
-        <svg viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" style="margin-right:8px; vertical-align:middle; margin-top:-2px"><circle cx="6" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><line x1="20" y1="4" x2="8.12" y2="15.88"></line><line x1="14.47" y1="14.48" x2="20" y2="20"></line><line x1="8.12" y1="8.12" x2="12" y2="12"></line></svg> Recortar
+        <svg viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><line x1="20" y1="4" x2="8.12" y2="15.88"></line><line x1="14.47" y1="14.48" x2="20" y2="20"></line><line x1="8.12" y1="8.12" x2="12" y2="12"></line></svg> Recortar
       </button>
       <button class="nav-item" data-view="spotify">
-        <svg viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" style="margin-right:8px; vertical-align:middle; margin-top:-2px"><circle cx="12" cy="12" r="10"></circle><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"></polygon></svg> Descubrir
+        <svg viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"></polygon></svg> Descubrir
       </button>
       <button class="nav-item" data-view="studio">
-        <svg viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" style="margin-right:8px; vertical-align:middle; margin-top:-2px"><rect x="2" y="2" width="20" height="20" rx="2.18" ry="2.18"></rect><line x1="7" y1="2" x2="7" y2="22"></line><line x1="17" y1="2" x2="17" y2="22"></line><line x1="2" y1="12" x2="22" y2="12"></line><line x1="2" y1="7" x2="7" y2="7"></line><line x1="2" y1="17" x2="7" y2="17"></line><line x1="17" y1="17" x2="22" y2="17"></line><line x1="17" y1="7" x2="22" y2="7"></line></svg> Video
+        <svg viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2" width="20" height="20" rx="2.18" ry="2.18"></rect><line x1="7" y1="2" x2="7" y2="22"></line><line x1="17" y1="2" x2="17" y2="22"></line><line x1="2" y1="12" x2="22" y2="12"></line><line x1="2" y1="7" x2="7" y2="7"></line><line x1="2" y1="17" x2="7" y2="17"></line><line x1="17" y1="17" x2="22" y2="17"></line><line x1="17" y1="7" x2="22" y2="7"></line></svg> Video
       </button>
+      <button class="shortcuts-open" id="shortcutsOpenBtn" type="button">Atajos de teclado <kbd>?</kbd></button>
     </nav>
 
-    <main class="content">
+    <main class="content" id="content" tabindex="-1">
 
       <!-- ============ VISTA: REPRODUCTOR ============ -->
       <section class="view active" id="view-player">
@@ -101,7 +107,7 @@
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" width="22" height="22" stroke-width="2.5"><path d="M7 6v12"></path><path d="M18 6l-6 6l6 6"></path></svg>
               </button>
               <button class="control-button play-pause" id="playBtn" type="button" title="Reproducir o pausar (Espacio)" aria-label="Reproducir">
-                <svg id="playIconSvg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" width="26" height="26" stroke-width="2"><path d="M10 18l6 -6l-6 -6v12"></path></svg>
+                <svg id="playIconSvg" viewBox="0 0 24 24" fill="currentColor" width="26" height="26" aria-hidden="true"><path d="M8 5.6v12.8a1 1 0 0 0 1.53.85l10.2-6.4a1 1 0 0 0 0-1.7L9.53 4.75A1 1 0 0 0 8 5.6Z"></path></svg>
               </button>
               <button class="control-button" id="nextBtn" type="button" title="Siguiente (⇧ →)" aria-label="Siguiente">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" width="22" height="22" stroke-width="2.5"><path d="M6 6l6 6l-6 6"></path><path d="M17 5v13"></path></svg>
@@ -119,6 +125,30 @@
               <input type="range" class="volume-slider" min="0" max="1" step="0.01" value="0.5" aria-label="Volumen" />
             </div>
 
+            <div class="np-options">
+              <div class="np-option">
+                <label for="playbackSpeed">Velocidad</label>
+                <select id="playbackSpeed">
+                  <option value="0.5">0.5×</option>
+                  <option value="0.75">0.75×</option>
+                  <option value="1" selected>Normal</option>
+                  <option value="1.25">1.25×</option>
+                  <option value="1.5">1.5×</option>
+                  <option value="2">2×</option>
+                </select>
+              </div>
+              <div class="np-option">
+                <label for="sleepTimer">Detener en</label>
+                <select id="sleepTimer">
+                  <option value="0" selected>Nunca</option>
+                  <option value="end">Al acabar esta</option>
+                  <option value="15">15 min</option>
+                  <option value="30">30 min</option>
+                  <option value="60">1 hora</option>
+                </select>
+              </div>
+            </div>
+
             <div class="np-karaoke-mode" id="karaokeModeControl">
               <div class="np-karaoke-copy">
                 <span class="np-karaoke-label">Modo karaoke</span>
@@ -133,7 +163,6 @@
             <details class="np-tools" id="playerTools">
               <summary>
                 <span>Audio e información</span>
-                <span class="np-tools-summary">Soundcheck · ficha</span>
               </summary>
               <div class="np-tools-body">
                 <div class="np-soundcheck" id="soundcheckPanel">
@@ -158,6 +187,7 @@
                   <div class="metadata-actions">
                     <button id="metadataSaveBtn" class="btn-ghost" type="button">Guardar ficha</button>
                     <button id="coverModalOpenBtn" class="btn-ghost" type="button">Cambiar portada</button>
+                    <button id="downloadSongBtn" class="btn-ghost" type="button">Descargar audio</button>
                     <span class="metadata-status" id="metadataStatus" aria-live="polite"></span>
                   </div>
                 </div>
@@ -172,27 +202,49 @@
               <span>Letra en vivo</span>
               <span id="lyricsMode">Sin letra</span>
             </div>
+            <div class="lyrics-toolbar" role="group" aria-label="Opciones de la letra">
+              <button type="button" id="npLyricsSyncBtn" class="lyrics-tool is-text" hidden>Sincronizar karaoke</button>
+              <button type="button" id="lyricsSmallerBtn" class="lyrics-tool" title="Letra más pequeña" aria-label="Letra más pequeña">A−</button>
+              <button type="button" id="lyricsLargerBtn" class="lyrics-tool" title="Letra más grande" aria-label="Letra más grande">A+</button>
+              <button type="button" id="lyricsFullscreenBtn" class="lyrics-tool" title="Letra a pantalla completa (F)" aria-label="Letra a pantalla completa" aria-pressed="false"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H4a1 1 0 0 0-1 1v4M16 3h4a1 1 0 0 1 1 1v4M8 21H4a1 1 0 0 1-1-1v-4M16 21h4a1 1 0 0 0 1-1v-4"></path></svg></button>
+            </div>
+            <div class="karaoke-cue" id="karaokeCue" aria-hidden="true"><i></i><i></i><i></i></div>
             <div class="karaoke-stage" id="karaokeStage" hidden>
               <div class="karaoke-text" id="karaokeText"></div>
             </div>
             <div class="np-lyrics-empty" id="npLyricsEmpty">
               <svg viewBox="0 0 24 24" width="40" height="40" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" opacity="0.18"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg>
-              <p>Sin letra disponible</p>
+              <p id="npLyricsEmptyText">Cargando tu biblioteca…</p>
+              <div class="np-lyrics-actions">
+                <button type="button" class="btn-ghost" id="npLyricsFetchBtn" hidden>Buscar letra</button>
+                <button type="button" class="btn-ghost" id="npLyricsWriteBtn" hidden>Escribirla</button>
+              </div>
             </div>
           </div>
 
           <!-- Columna de biblioteca: solo canciones completas (los recortes viven en «Recortar») -->
           <aside class="np-library" aria-label="Tu biblioteca">
             <div class="library-head">
-              <span>Tu biblioteca</span>
-              <span id="libraryCount">0 canciones</span>
+              <div>
+                <h2>Tu biblioteca</h2>
+                <span id="libraryCount">0 canciones</span>
+              </div>
+              <div class="playlist-sort">
+                <select id="playlistSort" aria-label="Ordenar canciones">
+                  <option value="title">Título</option>
+                  <option value="artist">Artista</option>
+                  <option value="recent">Recientes</option>
+                  <option value="duration">Duración</option>
+                </select>
+              </div>
             </div>
             <div class="playlist-search">
               <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
               <input type="search" id="playlistSearch" placeholder="Buscar en tu biblioteca..." autocomplete="off" aria-label="Buscar en tu biblioteca" />
             </div>
+            <div class="playlist-filters" id="playlistFilters" role="group" aria-label="Filtrar canciones"></div>
             <div class="playlist-wrap">
-              <div class="playlist" id="playlistContainer"></div>
+              <div class="playlist" id="playlistContainer" role="list"></div>
             </div>
           </aside>
 
@@ -201,8 +253,10 @@
 
       <!-- ============ VISTA: LETRAS ============ -->
       <section class="view" id="view-lyrics">
-        <h1>Ver / crear letra</h1>
-        <div class="form-card">
+        <h1>Letras</h1>
+        <p class="hint">Escribe, corrige o busca la letra de cada canción. De aquí salen el karaoke y los videos.</p>
+        <div class="lyrics-layout">
+        <div class="form-card lyrics-editor">
           <fieldset class="song-kind-picker">
             <legend>Qué quieres editar</legend>
             <div class="song-kind-options">
@@ -217,16 +271,42 @@
             </div>
           </fieldset>
 
-          <label id="lyricsSongLabel">Canción</label>
+          <label id="lyricsSongLabel" for="lyricsSongSelect">Canción</label>
           <select id="lyricsSongSelect"></select>
 
-          <label>Letra (separa las estrofas con una línea vacía)</label>
-          <textarea id="lyricsTextarea" rows="16" placeholder="Elige una canción para ver o escribir su letra..."></textarea>
+          <div class="lyrics-field-head">
+            <label for="lyricsTextarea">Letra <span class="lyrics-dirty" id="lyricsDirty" hidden>Sin guardar</span></label>
+            <button id="lyricsPlayBtn" type="button" class="btn-ghost" disabled>Escuchar</button>
+          </div>
+          <textarea id="lyricsTextarea" rows="16" spellcheck="false" placeholder="Elige una canción para ver o escribir su letra..."></textarea>
 
           <div class="lyrics-actions">
-            <button id="lyricsSaveBtn">Guardar letra</button>
+            <button id="lyricsSaveBtn" type="button" title="Guardar (⌘S)" disabled>Guardar letra</button>
             <button id="lyricsFindBtn" type="button" class="btn-ghost" title="Busca la letra en el catálogo abierto LRCLIB">Buscar letra automáticamente</button>
           </div>
+        </div>
+        <aside class="lyrics-side" aria-label="Herramientas de la letra">
+          <dl class="lyrics-stats" id="lyricsStats">
+            <div><dt>Versos</dt><dd data-stat="versos">0</dd></div>
+            <div><dt>Estrofas</dt><dd data-stat="estrofas">0</dd></div>
+            <div><dt>Palabras</dt><dd data-stat="palabras">0</dd></div>
+          </dl>
+          <section>
+            <h2>Preparar el texto</h2>
+            <p>Un verso por línea y una línea vacía entre estrofas. Las notas como [Coro] no se cantan y confunden al karaoke.</p>
+            <button type="button" class="btn-ghost" id="lyricsCleanBtn" disabled>Quitar notas y espacios</button>
+          </section>
+          <section>
+            <h2>Exportar con tiempos</h2>
+            <p id="lyricsExportHint">Disponible cuando la canción esté sincronizada.</p>
+            <div class="lyrics-export" id="lyricsExport">
+              <button type="button" class="btn-ghost" data-format="lrc" title="Letra por versos para reproductores" disabled>LRC</button>
+              <button type="button" class="btn-ghost" data-format="elrc" title="Letra palabra por palabra" disabled>LRC por palabra</button>
+              <button type="button" class="btn-ghost" data-format="srt" title="Subtítulos para editores de video" disabled>SRT</button>
+              <button type="button" class="btn-ghost" data-format="vtt" title="Subtítulos para la web" disabled>VTT</button>
+            </div>
+          </section>
+        </aside>
         </div>
         <div id="lyricsStatus" class="status-box"></div>
       </section>
@@ -241,16 +321,17 @@
         </p>
 
         <div class="form-card trim-card">
-          <label>Canción</label>
+          <label for="trimSongSelect">Canción</label>
           <select id="trimSongSelect"></select>
 
           <div class="trim-stage">
             <button class="trim-play trim-control" id="trimPlayBtn" type="button" title="Reproducir o pausar"></button>
             <div class="trim-track" id="trimTrack">
+              <canvas class="trim-wave" id="trimWave" aria-hidden="true"></canvas>
               <div class="trim-selection" id="trimSelection"></div>
               <div class="trim-playhead" id="trimPlayhead"></div>
-              <button class="trim-handle trim-control" id="trimHandleStart" type="button" aria-label="Inicio del recorte"></button>
-              <button class="trim-handle trim-control" id="trimHandleEnd" type="button" aria-label="Fin del recorte"></button>
+              <button class="trim-handle trim-control" id="trimHandleStart" type="button" role="slider" aria-valuemin="0" aria-label="Inicio del recorte"></button>
+              <button class="trim-handle trim-control" id="trimHandleEnd" type="button" role="slider" aria-valuemin="0" aria-label="Fin del recorte"></button>
             </div>
           </div>
           <div class="trim-times">
@@ -258,9 +339,16 @@
             <span class="trim-selection-label" id="trimSelectionLabel">Elige una canción</span>
             <span id="trimTotalTime">0:00</span>
           </div>
+          <div class="trim-lengths" role="group" aria-label="Duración rápida">
+            <span>Duración rápida</span>
+            <button type="button" class="trim-control trim-chip" data-trim-length="15">15 s</button>
+            <button type="button" class="trim-control trim-chip" data-trim-length="30">30 s</button>
+            <button type="button" class="trim-control trim-chip" data-trim-length="60">60 s</button>
+            <button type="button" class="trim-control trim-chip" id="trimResetBtn">Canción entera</button>
+          </div>
           <p class="hint trim-help">
-            Arrastra los tiradores o pulsa «Marcar» para fijar el punto exacto
-            donde va la reproducción.
+            Arrastra los tiradores o fija el punto exacto mientras suena:
+            <kbd>I</kbd> marca el inicio, <kbd>O</kbd> el fin y <kbd>P</kbd> escucha la selección.
           </p>
 
           <div class="trim-grid">
@@ -269,26 +357,30 @@
                 <span class="trim-field-label">Inicio</span>
                 <button class="trim-mark trim-control" id="trimMarkStart" type="button" title="Usar la posición actual de reproducción">Marcar</button>
               </div>
-              <input id="trimStart" type="number" min="0" step="0.1" placeholder="0" title="Segundo en que empieza el recorte" />
+              <input id="trimStart" type="text" inputmode="decimal" autocomplete="off" placeholder="0:00.0" aria-label="Inicio del recorte, en minutos y segundos" title="Ej.: 1:23.5. ↑ y ↓ ajustan décimas" />
             </div>
             <div class="trim-field">
               <div class="trim-field-head">
                 <span class="trim-field-label">Fin</span>
                 <button class="trim-mark trim-control" id="trimMarkEnd" type="button" title="Usar la posición actual de reproducción">Marcar</button>
               </div>
-              <input id="trimEnd" type="number" min="0" step="0.1" placeholder="final" title="Segundo en que termina el recorte" />
+              <input id="trimEnd" type="text" inputmode="decimal" autocomplete="off" placeholder="final" aria-label="Fin del recorte, en minutos y segundos" title="Ej.: 1:23.5. ↑ y ↓ ajustan décimas" />
             </div>
             <div class="trim-field trim-field-wide">
               <div class="trim-field-head">
                 <span class="trim-field-label">Nombre del recorte</span>
               </div>
-              <input id="trimName" type="text" maxlength="120" autocomplete="off" placeholder="Se genera automáticamente" />
+              <input id="trimName" type="text" aria-label="Nombre del recorte" maxlength="120" autocomplete="off" placeholder="Se genera automáticamente" />
             </div>
           </div>
 
           <label class="trim-fade">
             <input type="checkbox" id="trimFade" checked />
             <span>Fundido de medio segundo al entrar y salir</span>
+          </label>
+          <label class="trim-fade">
+            <input type="checkbox" id="trimLoop" />
+            <span>Repetir la selección al escucharla</span>
           </label>
 
           <div class="trim-actions">
@@ -304,7 +396,7 @@
             <span class="job-progress-phase" id="trimProgressPhase"></span>
             <span class="job-progress-pct" id="trimProgressPct"></span>
           </div>
-          <div class="job-progress-bar"><div class="job-progress-fill" id="trimProgressFill"></div></div>
+          <div class="job-progress-bar" aria-hidden="true"><div class="job-progress-fill" id="trimProgressFill"></div></div>
         </div>
         <div id="trimStatus" class="status-box"></div>
 
@@ -325,8 +417,8 @@
       <section class="view" id="view-studio">
         <h1>Generador de Video</h1>
         <p class="hint">
-          Sincroniza la letra de una canción y expórtala en formato Reproductor
-          o Terminal. La misma sincronización también aparece en el reproductor principal.
+          Sincroniza la letra de una canción y expórtala en formato Reproductor,
+          Terminal o Color. La misma sincronización también aparece en el reproductor principal.
         </p>
 
         <div class="studio-layout">
@@ -334,10 +426,10 @@
         <details class="add-song">
           <summary>+ Añadir canción por URL</summary>
           <form id="downloadForm" class="form-card">
-            <label>URL del audio/video</label>
-            <input type="text" id="downloadUrl" placeholder="https://www.youtube.com/watch?v=..." required />
+            <label for="downloadUrl">URL del audio/video</label>
+            <input type="text" id="downloadUrl" placeholder="https://www.youtube.com/watch?v=..." required autocomplete="off" inputmode="url" />
 
-            <label>Nombre para guardarla (opcional)</label>
+            <label for="downloadName">Nombre para guardarla (opcional)</label>
             <input type="text" id="downloadName" placeholder="Se usará el título si lo dejas vacío" />
 
             <p class="hint">Solo descarga contenido del que tengas derechos o licencia adecuada.</p>
@@ -349,7 +441,7 @@
               <span class="job-progress-phase" id="downloadProgressPhase"></span>
               <span class="job-progress-pct" id="downloadProgressPct"></span>
             </div>
-            <div class="job-progress-bar"><div class="job-progress-fill" id="downloadProgressFill"></div></div>
+            <div class="job-progress-bar" aria-hidden="true"><div class="job-progress-fill" id="downloadProgressFill"></div></div>
           </div>
           <div id="downloadStatus" class="status-box"></div>
         </details>
@@ -364,12 +456,12 @@
             </div>
           </div>
 
-          <label>Canción (necesita letra guardada)</label>
+          <label for="studioSongSelect">Canción (necesita letra guardada)</label>
           <select id="studioSongSelect"></select>
 
           <div class="inline-fields sync-fields">
             <div class="field-narrow">
-              <label>Idioma</label>
+              <label for="studioLanguage">Idioma</label>
               <select id="studioLanguage">
                 <option value="auto" selected>Automático</option>
                 <option value="es">Español</option>
@@ -377,7 +469,7 @@
               </select>
             </div>
             <div class="field-wide">
-              <label>Modelo Whisper</label>
+              <label for="studioModel">Modelo Whisper</label>
               <select id="studioModel">
                 <option value="tiny">tiny (rápido)</option>
                 <option value="base">base</option>
@@ -408,7 +500,7 @@
               <span class="job-progress-phase" id="syncProgressPhase"></span>
               <span class="job-progress-pct" id="syncProgressPct"></span>
             </div>
-            <div class="job-progress-bar"><div class="job-progress-fill" id="syncProgressFill"></div></div>
+            <div class="job-progress-bar" aria-hidden="true"><div class="job-progress-fill" id="syncProgressFill"></div></div>
           </div>
           <div id="studioStatus" class="status-box"></div>
         </div>
@@ -425,16 +517,16 @@
 
           <div class="inline-fields">
             <div>
-              <label>Título a mostrar</label>
+              <label for="videoTitulo">Título a mostrar</label>
               <input type="text" id="videoTitulo" placeholder="Se usará el nombre de la canción" />
             </div>
             <div>
-              <label>Artista (opcional)</label>
+              <label for="videoArtista">Artista (opcional)</label>
               <input type="text" id="videoArtista" placeholder="Artista" />
             </div>
           </div>
 
-          <label>Nombre del archivo de salida</label>
+          <label for="videoOutputName">Nombre del archivo de salida</label>
           <input type="text" id="videoOutputName" placeholder="Se usará el nombre de la canción si lo dejas vacío" />
           <fieldset class="video-layout-picker">
             <legend>Formato de pantalla</legend>
@@ -626,11 +718,11 @@
 
           <div class="frag-row">
             <div>
-              <label>Inicio (s)</label>
+              <label for="fragStart">Inicio (s)</label>
               <input type="number" id="fragStart" step="0.1" min="0" placeholder="0" />
             </div>
             <div>
-              <label>Fin (s)</label>
+              <label for="fragEnd">Fin (s)</label>
               <input type="number" id="fragEnd" step="0.1" min="0" placeholder="duración completa" />
             </div>
           </div>
@@ -647,7 +739,7 @@
               <span class="job-progress-phase" id="videoProgressPhase"></span>
               <span class="job-progress-pct" id="videoProgressPct"></span>
             </div>
-            <div class="job-progress-bar"><div class="job-progress-fill" id="videoProgressFill"></div></div>
+            <div class="job-progress-bar" aria-hidden="true"><div class="job-progress-fill" id="videoProgressFill"></div></div>
           </div>
           <div id="videoStatus" class="status-box"></div>
         </div>
@@ -846,6 +938,11 @@
           <div class="mg-trash" id="mgTrash"></div>
         </details>
 
+        <details class="mg-panel" id="mgSystemPanel">
+          <summary><span>Estado del sistema</span><span class="mg-panel-meta" id="mgSystemMeta"></span></summary>
+          <ul class="mg-system" id="mgSystem"></ul>
+        </details>
+
         <div class="mg-bulkbar" id="mgBulk" hidden>
           <span class="mg-bulk-count" id="mgBulkCount"></span>
           <div class="mg-bulk-actions" id="mgBulkActions"></div>
@@ -865,10 +962,6 @@
         </form>
       </dialog>
 
-      <div class="mg-toast" id="mgToast" role="status" aria-live="polite" hidden>
-        <span id="mgToastText"></span>
-        <button type="button" id="mgToastUndo">Deshacer</button>
-      </div>
 
       <!-- ============ VISTA: DESCUBRIR (Spotify) ============ -->
       <section class="view" id="view-spotify">
@@ -876,9 +969,9 @@
         <p class="hint">Explora tu música de Spotify y trae cualquier canción al Lab con un clic para reproducirla, sincronizar su letra o hacer un video.</p>
 
         <div class="discover-tabs">
-          <button class="discover-tab active" data-src="recap">Recap del mes</button>
-          <button class="discover-tab" data-src="playlists">Mis playlists</button>
-          <button class="discover-tab" data-src="top">Mis favoritas</button>
+          <button type="button" aria-pressed="true" class="discover-tab active" data-src="recap">Recap del mes</button>
+          <button type="button" aria-pressed="false" class="discover-tab" data-src="playlists">Mis playlists</button>
+          <button type="button" aria-pressed="false" class="discover-tab" data-src="top">Mis favoritas</button>
         </div>
 
         <!-- Header al abrir una playlist: botón "Volver" + nombre grande -->
@@ -924,8 +1017,10 @@
           <span id="miniArtistName">Music Lab</span>
         </div>
       </div>
-      <button class="mini-play" id="miniPlayBtn" type="button" title="Reproducir o pausar"></button>
-      <div class="mini-progress" aria-hidden="true"><i></i></div>
+      <button class="mini-skip" id="miniPrevBtn" type="button" title="Anterior" aria-label="Anterior"><svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M6 5.5h2v13H6zM18.5 6.3v11.4a.8.8 0 0 1-1.24.67L9 12.7a.8.8 0 0 1 0-1.34l8.26-5.72a.8.8 0 0 1 1.24.66Z"></path></svg></button>
+      <button class="mini-play" id="miniPlayBtn" type="button" title="Reproducir o pausar" aria-label="Reproducir"></button>
+      <button class="mini-skip" id="miniNextBtn" type="button" title="Siguiente" aria-label="Siguiente"><svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M16 5.5h2v13h-2zM5.5 6.3v11.4a.8.8 0 0 0 1.24.67L15 12.7a.8.8 0 0 0 0-1.34L6.74 5.64a.8.8 0 0 0-1.24.66Z"></path></svg></button>
+      <div class="mini-progress" id="miniProgress" aria-hidden="true"><i></i></div>
     </div>
 
     <!-- Paleta de comandos (⌘K / Ctrl+K) -->
@@ -933,22 +1028,63 @@
       <div class="cmd-card">
         <div class="cmd-search">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><line x1="20" y1="20" x2="16.2" y2="16.2"></line></svg>
-          <input id="commandInput" type="text" autocomplete="off" spellcheck="false" placeholder="Busca una canción, una sección o una acción…" aria-controls="commandList" />
+          <input id="commandInput" type="text" role="combobox" aria-expanded="true" aria-label="Buscar canciones y acciones" autocomplete="off" spellcheck="false" placeholder="Busca una canción, una sección o una acción…" aria-controls="commandList" />
           <kbd>esc</kbd>
         </div>
-        <div class="cmd-list" id="commandList" role="listbox"></div>
+        <div class="cmd-list" id="commandList" role="listbox" aria-label="Resultados"></div>
         <div class="cmd-footer" aria-hidden="true">
           <span><kbd>↑</kbd><kbd>↓</kbd> moverse</span>
           <span><kbd>↵</kbd> abrir</span>
-          <span><kbd>Espacio</kbd> play</span>
-          <span><kbd>←</kbd><kbd>→</kbd> ±5 s</span>
-          <span><kbd>⇧</kbd>+<kbd>←</kbd><kbd>→</kbd> pista</span>
-          <span><kbd>S</kbd> aleatorio</span>
-          <span><kbd>R</kbd> repetir</span>
-          <span><kbd>M</kbd> silencio</span>
+          <span><kbd>⇧</kbd><kbd>↵</kbd> poner a continuación</span>
+          <span><kbd>?</kbd> todos los atajos</span>
         </div>
       </div>
     </dialog>
+
+    <!-- Atajos de teclado -->
+    <dialog id="shortcutsDialog" class="shortcuts-dialog" aria-labelledby="shortcutsTitle">
+      <div class="shortcuts-card">
+        <div class="shortcuts-head">
+          <h2 id="shortcutsTitle">Atajos de teclado</h2>
+          <button type="button" class="cover-dialog-close" data-close aria-label="Cerrar">&times;</button>
+        </div>
+        <div class="shortcuts-columns">
+          <section>
+            <h3>Reproducción</h3>
+            <dl>
+              <div><dt>Reproducir o pausar</dt><dd><kbd>Espacio</kbd></dd></div>
+              <div><dt>Saltar 5 segundos</dt><dd><kbd>←</kbd><kbd>→</kbd></dd></div>
+              <div><dt>Cambiar de canción</dt><dd><kbd>⇧</kbd><kbd>←</kbd><kbd>→</kbd></dd></div>
+              <div><dt>Aleatorio</dt><dd><kbd>S</kbd></dd></div>
+              <div><dt>Repetir</dt><dd><kbd>R</kbd></dd></div>
+              <div><dt>Silenciar</dt><dd><kbd>M</kbd></dd></div>
+              <div><dt>Marcar favorita</dt><dd><kbd>L</kbd></dd></div>
+              <div><dt>Letra a pantalla completa</dt><dd><kbd>F</kbd></dd></div>
+            </dl>
+          </section>
+          <section>
+            <h3>En toda la app</h3>
+            <dl>
+              <div><dt>Buscar canciones y acciones</dt><dd><kbd data-mod>⌘K</kbd></dd></div>
+              <div><dt>Buscar en la biblioteca</dt><dd><kbd>/</kbd></dd></div>
+              <div><dt>Ver estos atajos</dt><dd><kbd>?</kbd></dd></div>
+            </dl>
+            <h3>Letras y recortes</h3>
+            <dl>
+              <div><dt>Guardar la letra</dt><dd><kbd data-mod>⌘S</kbd></dd></div>
+              <div><dt>Marcar inicio y fin</dt><dd><kbd>I</kbd><kbd>O</kbd></dd></div>
+              <div><dt>Escuchar la selección</dt><dd><kbd>P</kbd></dd></div>
+            </dl>
+          </section>
+        </div>
+      </div>
+    </dialog>
+
+    <!-- Tareas en marcha: visibles desde cualquier vista -->
+    <section class="activity-panel" id="activityPanel" aria-label="Tareas en marcha" hidden>
+      <div class="activity-summary" id="activitySummary" role="status"></div>
+      <ul class="activity-list" id="activityList"></ul>
+    </section>
 
     <div class="app-toast" id="appToast" role="status" aria-live="polite"></div>
 
@@ -964,7 +1100,7 @@
         </div>
 
         <div class="cover-dialog-search-row">
-          <input type="text" id="coverDialogQuery" class="cover-dialog-input" placeholder="Buscar por título o artista..." />
+          <input type="text" aria-label="Buscar carátula" id="coverDialogQuery" class="cover-dialog-input" placeholder="Buscar por título o artista..." />
           <button type="button" id="coverDialogSearchBtn" class="btn-ghost">Buscar</button>
         </div>
 

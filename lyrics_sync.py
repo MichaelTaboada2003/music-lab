@@ -27,6 +27,7 @@ import re
 import sys
 import tempfile
 import unicodedata
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -84,6 +85,10 @@ def normalize_word(word: str) -> str:
     return word.replace("'", "")
 
 
+# Alinear compara cada palabra cantada con cada palabra de la letra, y una canción
+# repite las mismas decenas de palabras: recordar los pares evita recalcular
+# cientos de miles de similitudes idénticas.
+@lru_cache(maxsize=200_000)
 def _token_similarity(left: str, right: str) -> float:
     """Similitud conservadora para errores fonéticos pequeños de Whisper."""
     if left == right:
@@ -99,7 +104,11 @@ def _token_similarity(left: str, right: str) -> float:
         return 1.0
     if min(len(left), len(right)) < 4:
         return 0.0
-    return difflib.SequenceMatcher(a=left, b=right, autojunk=False).ratio()
+    matcher = difflib.SequenceMatcher(a=left, b=right, autojunk=False)
+    # Cotas superiores baratas: si ni así llega al umbral, no es la misma palabra.
+    if matcher.real_quick_ratio() < ALIGN_FUZZY_THRESHOLD or matcher.quick_ratio() < ALIGN_FUZZY_THRESHOLD:
+        return 0.0
+    return matcher.ratio()
 
 
 def _align_word_sequences(whisper_words: list, lyrics_tokens: list) -> dict:
@@ -481,16 +490,67 @@ def _lyrics_signature(lyrics_path: str) -> dict:
     }
 
 
+def _same_file(stored, current: dict, fields: tuple[str, ...]) -> bool:
+    """Compara firmas por nombre de archivo y contenido, no por ruta absoluta:
+    mover o renombrar la carpeta del proyecto invalidaba todo el karaoke."""
+    return (
+        isinstance(stored, dict)
+        and Path(stored.get("path") or "").name == Path(current["path"]).name
+        and all(stored.get(field) == current[field] for field in fields)
+    )
+
+
 def sync_cache_is_current(data: dict, audio_path: str, lyrics_path: str) -> bool:
     """Comprueba que una cache pertenezca exactamente a los archivos actuales."""
     try:
         return (
             data.get("cache_version") == CACHE_VERSION
-            and data.get("audio_signature") == _audio_signature(audio_path)
-            and data.get("lyrics_signature") == _lyrics_signature(lyrics_path)
+            and _same_file(data.get("audio_signature"), _audio_signature(audio_path), ("size", "mtime_ns"))
+            # De la letra importa el contenido: guardarla sin cambios no obliga
+            # a volver a sincronizar.
+            and _same_file(data.get("lyrics_signature"), _lyrics_signature(lyrics_path), ("sha256",))
         )
     except (OSError, TypeError):
         return False
+
+
+def _line_words(line: str) -> list[str]:
+    return [word for word in line.split() if normalize_word(word)]
+
+
+def retext_sync(data: dict, stanzas_raw: list) -> list | None:
+    """Traslada los tiempos existentes a una letra corregida.
+
+    Arreglar una errata, una tilde o los saltos de línea no mueve la voz de sitio.
+    Si la letra nueva tiene las mismas palabras (salvo unas pocas corregidas una a
+    una) devuelve sus estrofas con los tiempos de siempre; si cambió de verdad,
+    devuelve None y hay que volver a sincronizar."""
+    old_words = [word for stanza in data.get("stanzas", []) for line in stanza
+                 for word in line.get("words") or []]
+    new_texts = [word for stanza in stanzas_raw for line in stanza for word in _line_words(line)]
+    if not old_words or len(old_words) != len(new_texts):
+        return None
+    changed = sum(
+        1 for old, new in zip(old_words, new_texts)
+        if normalize_word(old.get("text", "")) != normalize_word(new)
+    )
+    if changed > max(3, len(new_texts) // 20):
+        return None
+
+    words = iter(old_words)
+    stanzas = []
+    for stanza in stanzas_raw:
+        lines = []
+        for line in stanza:
+            entries = [{**next(words), "text": text} for text in _line_words(line)]
+            lines.append({
+                "text": line,
+                "start": entries[0]["start"] if entries else 0.0,
+                "end": entries[-1]["end"] if entries else 0.0,
+                "words": entries,
+            })
+        stanzas.append(lines)
+    return stanzas
 
 
 def _atomic_json_write(path: Path, data: dict) -> None:
@@ -815,7 +875,12 @@ def align_lyrics_to_audio(
         _pc("Aislando voz (Demucs)", 20)
         try:
             from vocal_separator import separate_vocals as _separate
-            transcribe_audio = str(_separate(audio_path))
+            transcribe_audio = str(_separate(
+                audio_path,
+                # Demucs ocupa del 20 al 55 % del trabajo total.
+                progress_cb=lambda _, pct: _pc(
+                    "Aislando voz (Demucs)", 20 + (pct or 0) * 0.35),
+            ))
         except Exception as e:
             print(f"Aviso: no se pudo aislar la voz ({e}). Se usará el audio completo.")
             transcribe_audio = audio_path

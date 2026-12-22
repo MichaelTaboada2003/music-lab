@@ -18,9 +18,23 @@ _CACHE_LOCK = threading.Lock()
 
 
 def _signature(audio_path: Path) -> dict:
-    path = audio_path.resolve()
-    stat = path.stat()
-    return {"path": str(path), "size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
+    """Identifica el archivo sin su ruta absoluta: mover el proyecto de carpeta
+    no obliga a volver a medir toda la biblioteca."""
+    stat = audio_path.stat()
+    return {"name": audio_path.name, "size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
+
+
+def _find_entry(tracks: dict, signature: dict) -> dict | None:
+    entry = tracks.get(signature["name"])
+    if entry is None:
+        # Mediciones guardadas cuando la clave era la ruta completa.
+        entry = next((value for key, value in tracks.items()
+                      if Path(key).name == signature["name"]), None)
+    if not entry:
+        return None
+    stored = entry.get("signature") or {}
+    same = all(stored.get(field) == signature[field] for field in ("size", "mtime_ns"))
+    return entry if same else None
 
 
 def _read_cache() -> dict:
@@ -54,10 +68,8 @@ def get_cached_quality(audio_path: Path) -> dict | None:
         cache = _read_cache()
         if cache.get("version") != CACHE_VERSION:
             return None
-        entry = cache.get("tracks", {}).get(signature["path"])
-    if not entry or entry.get("signature") != signature:
-        return None
-    return entry.get("analysis")
+        entry = _find_entry(cache.get("tracks", {}), signature)
+    return entry.get("analysis") if entry else None
 
 
 def _parse_loudnorm_output(output: str) -> dict:
@@ -115,7 +127,9 @@ def analyze_audio(audio_path: Path, progress_cb=None) -> dict:
         cache = _read_cache()
         cache["version"] = CACHE_VERSION
         tracks = cache.setdefault("tracks", {})
-        tracks[signature["path"]] = {"signature": signature, "analysis": analysis}
+        for key in [key for key in tracks if Path(key).name == signature["name"]]:
+            del tracks[key]
+        tracks[signature["name"]] = {"signature": signature, "analysis": analysis}
         _write_cache(cache)
 
     if progress_cb:

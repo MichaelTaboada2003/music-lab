@@ -6,9 +6,8 @@ import {
   apiGet, apiPost, escapeHtml, setStatus, pollJob,
   renderProgress, hideProgress, formatSeconds, refreshSongSelect,
 } from "./api.js";
-import { showKaraoke } from "./karaoke.js";
 import { loadVideoGallery } from "./videos.js";
-import { biblioteca, canciones, indiceActual } from "./player.js";
+import { biblioteca, showSyncedLyrics } from "./player.js";
 
 // ---- DOM refs ---------------------------------------------------------------
 export const studioSongSelect = document.getElementById("studioSongSelect");
@@ -269,6 +268,7 @@ export async function onStudioSongChange() {
 
   try {
     const data = await apiGet(`/api/karaoke/${encodeURIComponent(stem)}`);
+    if (studioSongSelect.value !== stem) return; // ya se eligió otra
     if (data.tiene_vocals && studioListenVocalsBtn) {
       studioListenVocalsBtn.hidden = false;
       studioVocalsAudio.src = data.vocals_url || `/vocals/${encodeURIComponent(stem)}.vocals.flac`;
@@ -295,17 +295,17 @@ export async function onStudioSongChange() {
 if (studioListenVocalsBtn && studioVocalsAudio) {
   studioListenVocalsBtn.addEventListener("click", () => {
     if (studioVocalsAudio.paused) {
-      studioVocalsAudio.play();
-      studioListenVocalsBtn.textContent = "Pausar voz";
+      studioVocalsAudio.play().catch(() => setStatus(studioStatus, "No se pudo reproducir la voz.", "error"));
     } else {
       studioVocalsAudio.pause();
-      studioListenVocalsBtn.textContent = "Escuchar voz";
     }
   });
 
-  studioVocalsAudio.addEventListener("ended", () => {
-    studioListenVocalsBtn.textContent = "Escuchar voz";
-  });
+  // El texto sale del estado real: también lo pausa otro reproductor.
+  const renderVocals = () => {
+    studioListenVocalsBtn.textContent = studioVocalsAudio.paused ? "Escuchar voz" : "Pausar voz";
+  };
+  ["play", "pause", "ended"].forEach((name) => studioVocalsAudio.addEventListener(name, renderVocals));
 }
 
 studioSongSelect.addEventListener("change", onStudioSongChange);
@@ -344,15 +344,12 @@ studioSyncBtn.addEventListener("click", async () => {
             : `La sincronización automática terminó. ${qualityStatus}${diagnostic} Prueba modelo medium, idioma Automático y alterna VAD; la letra no necesariamente está mal.`,
           playable ? "ok" : "error"
         );
-        applyStudioSync(stem, result);
+        // Durante los minutos que tarda se pudo elegir otra canción.
+        if (studioSongSelect.value === stem) applyStudioSync(stem, result);
         studioSyncBtn.disabled = false;
         refreshSongSelect(studioSongSelect);
         // Si el tema sincronizado es el que suena, refrescar su karaoke.
-        const actual = canciones[indiceActual];
-        if (actual && actual.stem === stem) {
-          actual.tiene_sync = playable;
-          if (playable) showKaraoke(stem, result);
-        }
+        if (playable) showSyncedLyrics(stem, result);
       },
       onError: (err) => {
         hideProgress("sync");

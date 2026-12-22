@@ -3,10 +3,12 @@
 import json
 import os
 import re
-import subprocess
 import tempfile
 import threading
+from functools import lru_cache
 from pathlib import Path
+
+import media_probe
 
 _METADATA_PATH = Path(__file__).resolve().parent / ".library_metadata.json"
 _LOCK = threading.Lock()
@@ -36,6 +38,7 @@ _YTDLP_HOMOGLYPHS = str.maketrans({
 })
 
 
+@lru_cache(maxsize=4096)
 def _clean(value: str) -> str:
     if not value:
         return ""
@@ -55,11 +58,23 @@ def split_artists(artist_str: str) -> list[str]:
     return [p for p in parts if p]
 
 
+# Una petición de biblioteca consulta la ficha de cada canción varias veces:
+# el archivo solo se relee cuando cambia en disco.
+_overrides_cache: tuple[tuple, dict] | None = None
+
+
 def _read_overrides() -> dict:
+    global _overrides_cache
     try:
-        data = json.loads(_METADATA_PATH.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except (OSError, json.JSONDecodeError):
+        stat = _METADATA_PATH.stat()
+        stamp = (str(_METADATA_PATH), stat.st_mtime_ns, stat.st_size)
+        cached = _overrides_cache
+        if cached is None or cached[0] != stamp:
+            data = json.loads(_METADATA_PATH.read_text(encoding="utf-8"))
+            cached = (stamp, data if isinstance(data, dict) else {})
+            _overrides_cache = cached
+        return dict(cached[1])  # copia: quien escribe la modifica
+    except (OSError, ValueError):
         return {}
 
 
@@ -76,38 +91,10 @@ def _write_overrides(data: dict) -> None:
             os.unlink(temp_name)
 
 
-_tags_cache: dict[str, tuple[tuple[int, int], tuple[str, str]]] = {}
-
-
 def _embedded_tags(song: Path) -> tuple[str, str]:
-    """Tags del archivo, recordados mientras no cambie (ffprobe es caro)."""
-    try:
-        stat = song.stat()
-        firma = (stat.st_mtime_ns, stat.st_size)
-    except OSError:
-        return "", ""
-    cached = _tags_cache.get(str(song))
-    if cached and cached[0] == firma:
-        return cached[1]
-    tags = _probe_embedded_tags(song)
-    _tags_cache[str(song)] = (firma, tags)
-    return tags
-
-
-def _probe_embedded_tags(song: Path) -> tuple[str, str]:
-    command = [
-        "ffprobe", "-v", "error", "-show_entries", "format_tags=title,artist",
-        "-of", "json", str(song),
-    ]
-    try:
-        result = subprocess.run(
-            command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            text=True, timeout=8, check=False,
-        )
-        tags = json.loads(result.stdout).get("format", {}).get("tags", {})
-        return _clean(tags.get("title", "")), _clean(tags.get("artist", ""))
-    except (OSError, ValueError, json.JSONDecodeError, subprocess.TimeoutExpired):
-        return "", ""
+    """Título y artista escritos en el propio archivo."""
+    info = media_probe.probe(song)
+    return _clean(info["title"]), _clean(info["artist"])
 
 
 def _infer_from_filename(stem: str) -> tuple[str, str]:
@@ -163,7 +150,7 @@ def get_metadata(song: Path) -> dict:
     inferred_title, inferred_artist = _infer_from_filename(song.stem)
     title = _clean(manual.get("title", "")) or tag_title or inferred_title or song.stem
     artist = _clean(manual.get("artist", "")) or tag_artist or inferred_artist
-    source = "manual" if manual else "tags" if tag_title or tag_artist else "filename"
+    source = "manual" if manual.get("title") else "tags" if tag_title or tag_artist else "filename"
     es_recorte = manual.get("kind") == "clip" or bool(_CLIP_SUFFIX_RE.search(song.stem.strip()))
     return {
         "title": title,
@@ -171,7 +158,23 @@ def get_metadata(song: Path) -> dict:
         "metadata_source": source,
         "kind": "clip" if es_recorte else "song",
         "clip_of": manual.get("clip_of", "") if es_recorte else "",
+        "favorita": bool(manual.get("favorite")),
     }
+
+
+def set_favorite(stem: str, favorite: bool) -> None:
+    with _LOCK:
+        data = _read_overrides()
+        entry = dict(data.get(stem, {}))
+        if favorite:
+            entry["favorite"] = True
+        else:
+            entry.pop("favorite", None)
+        if entry:
+            data[stem] = entry
+        else:
+            data.pop(stem, None)
+        _write_overrides(data)
 
 
 def save_metadata(stem: str, title: str, artist: str) -> dict:

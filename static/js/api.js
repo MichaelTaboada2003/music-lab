@@ -20,23 +20,64 @@ async function _errorFrom(res) {
   return new Error(res.statusText || `Error ${res.status}`);
 }
 
-export async function apiGet(path) {
-  const res = await fetch(API + path);
-  if (!res.ok) throw await _errorFrom(res);
+async function _request(path, options) {
+  let res;
+  try {
+    res = await fetch(API + path, options);
+  } catch {
+    // fetch solo dice "Failed to fetch"; aquí casi siempre es el servidor parado.
+    throw new Error("No hay conexión con Music Lab. Comprueba que el servidor sigue en marcha.");
+  }
+  if (!res.ok) throw Object.assign(await _errorFrom(res), { status: res.status });
   return res.json();
 }
 
-export async function apiPost(path, body) {
-  const res = await fetch(API + path, {
+export function apiGet(path) {
+  return _request(path);
+}
+
+async function _change(path, options) {
+  try {
+    return await _request(path, options);
+  } finally {
+    _library = null; // cualquier escritura puede cambiar la biblioteca
+  }
+}
+
+export function apiPost(path, body) {
+  return _change(path, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body || {}),
   });
-  if (!res.ok) throw await _errorFrom(res);
-  return res.json();
 }
 
+export function apiDelete(path) {
+  return _change(path, { method: "DELETE" });
+}
+
+// ---- Biblioteca compartida ---------------------------------------------------
+// Abrir una vista pedía /api/canciones dos o tres veces seguidas (la lista y cada
+// selector). Una misma respuesta sirve a todos los que preguntan a la vez.
+
+const LIBRARY_TTL_MS = 3000;
+let _library = null;
+
+export function getLibrary({ fresh = false } = {}) {
+  const now = performance.now();
+  if (!fresh && _library && now - _library.at < LIBRARY_TTL_MS) return _library.request;
+  const entry = { at: now, request: apiGet("/api/canciones") };
+  _library = entry;
+  entry.request.catch(() => { if (_library === entry) _library = null; });
+  return entry.request;
+}
+
+const JOB_CANCELLED = "Tarea cancelada."; // el texto que envía app/jobs.py
 export function setStatus(el, text, kind) {
+  // Cancelar es una decisión, no un fallo: ni en rojo ni como "Error".
+  if (String(text).includes(JOB_CANCELLED)) [text, kind] = [JOB_CANCELLED, ""];
+  // Los lectores de pantalla anuncian el resultado sin mover el foco.
+  el.setAttribute("role", kind === "error" ? "alert" : "status");
   el.textContent = text;
   el.className = "status-box" + (kind ? " " + kind : "");
 }
@@ -56,6 +97,7 @@ export function pollJob(jobId, { onDone, onError, onTick }) {
   let stopped = false;
   let failures = 0;
   let timer = null;
+  window.dispatchEvent(new CustomEvent("music-lab:job", { detail: { id: jobId } }));
   const tick = async () => {
     if (stopped) return;
     try {
@@ -63,11 +105,21 @@ export function pollJob(jobId, { onDone, onError, onTick }) {
       if (stopped) return;
       failures = 0;
       if (onTick) onTick(job);
-      if (job.status === "done") return onDone(job.result);
-      if (job.status === "error") return onError(job.error);
+      if (job.status !== "running") {
+        stopped = true;
+        _library = null;
+        return job.status === "done"
+          ? onDone(job.result)
+          : onError(job.error || "La tarea no terminó.");
+      }
     } catch (e) {
       failures += 1;
-      if (failures >= 5 || /no encontrado/i.test(e.message)) return onError(e.message);
+      if (failures >= 5 || /no encontrado/i.test(e.message)) {
+        stopped = true;
+        return onError(/no encontrado/i.test(e.message)
+          ? "El servidor se reinició y la tarea se perdió. Vuelve a lanzarla."
+          : e.message);
+      }
     }
     timer = setTimeout(tick, failures ? 1500 : 700);
   };
@@ -75,9 +127,9 @@ export function pollJob(jobId, { onDone, onError, onTick }) {
   return () => { stopped = true; clearTimeout(timer); };
 }
 
-export function waitForJob(jobId) {
+export function waitForJob(jobId, onTick) {
   return new Promise((resolve, reject) => {
-    pollJob(jobId, { onDone: resolve, onError: reject });
+    pollJob(jobId, { onDone: resolve, onError: (message) => reject(new Error(message)), onTick });
   });
 }
 
@@ -120,19 +172,23 @@ export function formatSeconds(s) {
  *  para vistas que solo trabajan con una parte de la biblioteca. */
 export async function refreshSongSelect(selectEl, onChange, filter) {
   try {
-    const data = await apiGet("/api/canciones");
+    const data = await getLibrary();
     const previous = selectEl.value;
     const canciones = filter ? data.canciones.filter(filter) : data.canciones;
-    selectEl.innerHTML = "";
-    canciones.forEach((c) => {
+    const options = canciones.map((c) => {
       const opt = document.createElement("option");
       opt.value = c.stem;
       opt.textContent =
         [c.title || c.stem, c.artist].filter(Boolean).join(" · ") +
-        (c.tiene_letra ? " · letra" : "") +
-        (c.tiene_sync ? " · karaoke" : "");
-      selectEl.appendChild(opt);
+        (c.kind === "clip" && !filter ? " · recorte" : "") +
+        (c.tiene_sync ? " · karaoke" : c.tiene_letra ? " · letra" : "");
+      return opt;
     });
+    const signature = JSON.stringify(options.map((opt) => [opt.value, opt.textContent]));
+    if (selectEl.dataset.signature !== signature) {
+      selectEl.dataset.signature = signature;
+      selectEl.replaceChildren(...options);
+    }
     if (previous && canciones.some((c) => c.stem === previous)) {
       selectEl.value = previous;
     } else if (onChange) {

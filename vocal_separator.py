@@ -15,6 +15,7 @@ Uso como librería:
     vocals_path = separate_vocals("canciones/cancion.mp3")
 """
 
+import re
 import shutil
 import subprocess
 import sys
@@ -55,7 +56,37 @@ def _is_current(cache_path: Path, audio_path: Path) -> bool:
         return False
 
 
-def separate_stems(audio_path: str, model: str = DEFAULT_MODEL, force: bool = False) -> tuple[Path, Path]:
+_PERCENT_RE = re.compile(r"(\d{1,3})%\|")
+
+
+def _run_demucs(cmd: list[str], progress_cb=None) -> str:
+    """Ejecuta Demucs leyendo su barra de progreso. Devuelve la salida si falla.
+
+    Si `progress_cb` lanza (tarea cancelada), el proceso se detiene: antes
+    seguía ocupando CPU y memoria hasta acabar."""
+    process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    tail = ""
+    last = -1
+    try:
+        # tqdm repinta con \r, así que no hay líneas que esperar.
+        while chunk := process.stdout.read1(4096):
+            tail = (tail + chunk.decode("utf-8", "replace"))[-4000:]
+            found = _PERCENT_RE.findall(tail)
+            if found and progress_cb and int(found[-1]) != last:
+                last = int(found[-1])
+                progress_cb("Separando voz e instrumental (Demucs)", last)
+        process.wait()
+    except BaseException:
+        process.kill()
+        process.wait()
+        raise
+    if process.returncode != 0:
+        raise RuntimeError("Demucs falló al separar la voz.\n" + tail[-1500:])
+    return tail
+
+
+def separate_stems(audio_path: str, model: str = DEFAULT_MODEL, force: bool = False,
+                   progress_cb=None) -> tuple[Path, Path]:
     """
     Separa voz e instrumental y devuelve ambas rutas (.flac, .mp3 o .wav).
     La caché se considera válida solo si los dos stems corresponden al audio
@@ -85,11 +116,7 @@ def separate_stems(audio_path: str, model: str = DEFAULT_MODEL, force: bool = Fa
             "-o", tmpdir,
             str(audio_path),
         ]
-        result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        if result.returncode != 0:
-            raise RuntimeError(
-                "Demucs falló al separar la voz.\n" + (result.stdout or "")[-1500:]
-            )
+        _run_demucs(cmd, progress_cb)
 
         # Buscar stems generados (preferencia .flac, luego .wav o .mp3)
         vocal_matches = []
@@ -117,15 +144,17 @@ def separate_stems(audio_path: str, model: str = DEFAULT_MODEL, force: bool = Fa
     return cached_vocals, cached_instrumental
 
 
-def separate_vocals(audio_path: str, model: str = DEFAULT_MODEL, force: bool = False) -> Path:
+def separate_vocals(audio_path: str, model: str = DEFAULT_MODEL, force: bool = False,
+                    progress_cb=None) -> Path:
     """Compatibilidad con la sincronización: devuelve solo el stem vocal."""
-    vocals, _ = separate_stems(audio_path, model=model, force=force)
+    vocals, _ = separate_stems(audio_path, model=model, force=force, progress_cb=progress_cb)
     return vocals
 
 
-def separate_instrumental(audio_path: str, model: str = DEFAULT_MODEL, force: bool = False) -> Path:
+def separate_instrumental(audio_path: str, model: str = DEFAULT_MODEL, force: bool = False,
+                          progress_cb=None) -> Path:
     """Devuelve la instrumental sin voz, preparándola con Demucs si hace falta."""
-    _, instrumental = separate_stems(audio_path, model=model, force=force)
+    _, instrumental = separate_stems(audio_path, model=model, force=force, progress_cb=progress_cb)
     return instrumental
 
 

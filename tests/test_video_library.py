@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 
 from fastapi import HTTPException
 
+import library_manager
 import video_library
 from app.routers import video as video_router
 
@@ -49,6 +50,8 @@ class VideoActionsTests(unittest.TestCase):
         self.videos = root / "videos"
         self.videos.mkdir()
         self._saved = (video_router.VIDEOS_DIR, video_library._INDEX_PATH, video_library.POSTERS_DIR)
+        self._manager = (library_manager.BASE_DIR, library_manager.TRASH_DIR)
+        library_manager.BASE_DIR, library_manager.TRASH_DIR = root, root / ".papelera"
         video_router.VIDEOS_DIR = self.videos
         video_library._INDEX_PATH = root / "index.json"
         video_library.POSTERS_DIR = root / "posters"
@@ -57,6 +60,7 @@ class VideoActionsTests(unittest.TestCase):
 
     def tearDown(self):
         video_router.VIDEOS_DIR, video_library._INDEX_PATH, video_library.POSTERS_DIR = self._saved
+        library_manager.BASE_DIR, library_manager.TRASH_DIR = self._manager
         self.tmp.cleanup()
 
     def test_lista_con_metadatos_reales(self):
@@ -100,12 +104,18 @@ class VideoActionsTests(unittest.TestCase):
             video_router.api_video_rename("Mi Tema - color.mp4", video_router.RenameRequest(nuevo_nombre="../fuera"))
         self.assertEqual(ctx.exception.status_code, 400)
 
-    def test_eliminar_borra_video_portada_y_ficha(self):
+    def test_renombrar_solo_mayusculas(self):
+        item = video_router.api_video_rename("Mi Tema - color.mp4", video_router.RenameRequest(nuevo_nombre="MI TEMA - color"))
+        self.assertEqual(item["name"], "MI TEMA - color.mp4")
+
+    def test_eliminar_borra_portada_y_ficha_y_se_puede_deshacer(self):
         video_router.api_video_poster("Mi Tema - color.mp4")
-        video_router.api_video_delete("Mi Tema - color.mp4")
+        entry = video_router.api_video_delete("Mi Tema - color.mp4")["entry"]
         self.assertEqual(list(self.videos.glob("*.mp4")), [])
         self.assertEqual(list(video_library.POSTERS_DIR.glob("*.jpg")), [])
         self.assertEqual(video_router.api_videos()["items"], [])
+        library_manager.restore(entry["id"])
+        self.assertEqual(video_router.api_videos()["videos"], ["Mi Tema - color.mp4"])
 
 
 if __name__ == "__main__":

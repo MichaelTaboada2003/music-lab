@@ -5,8 +5,9 @@
 //   · descargar, mostrar en carpeta, renombrar y eliminar
 // ============================================================
 
-import { formatSeconds } from "./api.js";
-import { formatBytes, relativeTime } from "./format.js";
+import { apiDelete, apiGet, apiPost, formatSeconds } from "./api.js";
+import { formatBytes, normalizeText, relativeTime } from "./format.js";
+import { armConfirm, el, showToast } from "./ui.js";
 import { enhanceSelect } from "./dropdown.js";
 
 const gallery = document.getElementById("videoGallery");
@@ -32,13 +33,6 @@ const SORTERS = {
 };
 
 // ---- utilidades --------------------------------------------------------------
-
-function el(tag, className, text) {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text !== undefined) node.textContent = text;
-  return node;
-}
 
 function icon(path, extra = "") {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -74,48 +68,13 @@ const posterUrl = (item) => `/api/videos/${encodeURIComponent(item.name)}/poster
 const videoUrl = (item) => `/videos/${encodeURIComponent(item.name)}`;
 const downloadUrl = (item) => `/api/videos/${encodeURIComponent(item.name)}/download`;
 
-async function request(path, options) {
-  const res = await fetch(path, options);
-  if (!res.ok) {
-    let detail = res.statusText;
-    try { detail = (await res.json()).detail || detail; } catch { /* sin cuerpo JSON */ }
-    throw new Error(detail);
-  }
-  return res.json();
-}
-
-/** Botón de dos pasos: el primer clic pide confirmación y el segundo ejecuta. */
-function armConfirm(button, label, action) {
-  let timer = null;
-  const original = button.innerHTML;
-  const reset = () => {
-    clearTimeout(timer);
-    button.classList.remove("confirming");
-    button.innerHTML = original;
-    button.dataset.armed = "";
-  };
-  button.addEventListener("click", (event) => {
-    event.stopPropagation();
-    if (button.dataset.armed === "1") {
-      reset();
-      action();
-      return;
-    }
-    button.dataset.armed = "1";
-    button.classList.add("confirming");
-    button.textContent = label;
-    timer = setTimeout(reset, 3200);
-  });
-  button.addEventListener("blur", reset);
-}
-
 // ---- filtros y vista ---------------------------------------------------------
 
 function matches(item) {
   if (state.filter !== "all" && item.kind !== state.filter) return false;
-  const q = state.query.trim().toLowerCase();
+  const q = normalizeText(state.query);
   if (!q) return true;
-  const haystack = [item.title, item.artist, item.kind_label, item.name, ...item.tags].join(" ").toLowerCase();
+  const haystack = normalizeText([item.title, item.artist, item.kind_label, item.name, ...item.tags].join(" "));
   return q.split(/\s+/).every((word) => haystack.includes(word));
 }
 
@@ -305,12 +264,21 @@ function renderSkeleton() {
 
 async function deleteItem(item) {
   try {
-    await request(`/api/videos/${encodeURIComponent(item.name)}`, { method: "DELETE" });
+    const { entry } = await apiDelete(`/api/videos/${encodeURIComponent(item.name)}`);
     state.items = state.items.filter((it) => it.name !== item.name);
     if (dialog.open) dialog.close();
     render();
+    showToast("Video movido a la papelera", {
+      action: {
+        label: "Deshacer",
+        run: async () => {
+          await apiPost(`/api/biblioteca/papelera/${encodeURIComponent(entry.id)}/restaurar`);
+          await loadVideoGallery({ highlight: item.name });
+        },
+      },
+    });
   } catch (e) {
-    summary.textContent = `No se pudo eliminar: ${e.message}`;
+    showToast(`No se pudo eliminar: ${e.message}`);
   }
 }
 
@@ -409,7 +377,7 @@ dialog.addEventListener("keydown", (event) => {
 dlg.reveal.addEventListener("click", async () => {
   const item = state.view[state.current];
   try {
-    await request(`/api/videos/${encodeURIComponent(item.name)}/reveal`, { method: "POST" });
+    await apiPost(`/api/videos/${encodeURIComponent(item.name)}/reveal`);
     setMessage("Abierto en el Finder.", "ok");
   } catch (e) {
     setMessage(e.message, "error");
@@ -432,10 +400,8 @@ dlg.renameForm.addEventListener("submit", async (event) => {
   const nuevo = dlg.renameInput.value.trim();
   if (!nuevo) return;
   try {
-    const updated = await request(`/api/videos/${encodeURIComponent(item.name)}/rename`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ nuevo_nombre: nuevo }),
+    const updated = await apiPost(`/api/videos/${encodeURIComponent(item.name)}/rename`, {
+      nuevo_nombre: nuevo,
     });
     const at = state.items.findIndex((it) => it.name === item.name);
     if (at >= 0) state.items[at] = updated;
@@ -464,7 +430,7 @@ let loaded = false;
 export async function loadVideoGallery({ highlight } = {}) {
   if (!loaded) renderSkeleton();
   try {
-    const data = await request("/api/videos");
+    const data = await apiGet("/api/videos");
     state.items = data.items || [];
     loaded = true;
     render(highlight);

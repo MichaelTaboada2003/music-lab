@@ -48,6 +48,8 @@ def _safe_print(*args, **kwargs) -> None:
     except (BrokenPipeError, OSError):
         pass
 
+from audio_trim import base_name
+
 try:
     import yt_dlp
 except ImportError:
@@ -62,12 +64,31 @@ def is_url(value: str) -> bool:
     return bool(_URL_RE.match(val)) or val.startswith("ytsearch:")
 
 
+def _is_youtube(url: str) -> bool:
+    return url.strip().startswith("ytsearch") or bool(
+        re.match(r"^https?://([\w-]+\.)*(youtube\.com|youtu\.be|youtube-nocookie\.com)/", url.strip(), re.IGNORECASE))
+
+
+_NETWORK_ERRORS = ("failed to resolve", "getaddrinfo", "nodename nor servname", "network is unreachable")
+_GONE_ERRORS = ("has been removed", "account associated with this video has been terminated",
+                "no longer available")
+
+
+def _is_final_error(message: str) -> bool:
+    """Errores que no cambian probando con otro cliente de YouTube."""
+    lower = message.lower()
+    return any(text in lower for text in (
+        *_NETWORK_ERRORS, *_GONE_ERRORS, "private video", "unsupported url"))
+
+
 def download_audio(url: str, output_dir: str = ".", filename: str = None,
-                    force: bool = False, quiet: bool = False) -> Path:
+                    force: bool = False, quiet: bool = False, progress_cb=None) -> Path:
     """
     Descarga el audio de una URL y lo deja como .mp3 en output_dir.
     Si el archivo de destino ya existe y force=False, no vuelve a descargar
     (evita re-bajar la misma canción cada vez que corres el script).
+
+    `progress_cb(fase, pct)` recibe el avance real de la descarga.
 
     Devuelve la ruta (Path) al archivo .mp3 resultante.
     """
@@ -80,14 +101,31 @@ def download_audio(url: str, output_dir: str = ".", filename: str = None,
     output_dir.mkdir(parents=True, exist_ok=True)
 
     if filename:
-        stem = Path(filename).stem
+        stem = base_name(filename)
+        if not stem:
+            raise ValueError("El nombre de la canción no es válido.")
         target = output_dir / f"{stem}.mp3"
         if target.is_file() and not force:
             _safe_print(f"El audio ya existe, usando cache: {target}")
             return target
-        outtmpl = str(output_dir / f"{stem}.%(ext)s")
+        # yt-dlp interpreta el nombre como plantilla: un "100%" lo rompía.
+        outtmpl = str(output_dir / f"{stem.replace('%', '%%')}.%(ext)s")
     else:
         outtmpl = str(output_dir / "%(title)s.%(ext)s")
+
+    partials: set[str] = set()
+
+    def on_download(event):
+        partials.update(p for p in (event.get("tmpfilename"), event.get("filename")) if p)
+        if progress_cb and event.get("status") == "downloading":
+            total = event.get("total_bytes") or event.get("total_bytes_estimate")
+            done = event.get("downloaded_bytes") or 0
+            # La conversión a MP3 viene después: la descarga llega hasta el 90 %.
+            progress_cb("Descargando audio", done / total * 90 if total else None)
+
+    def on_postprocess(event):
+        if progress_cb and event.get("status") == "started":
+            progress_cb("Convirtiendo a MP3", 92)
 
     base_opts = {
         "format": "bestaudio/best",
@@ -101,6 +139,9 @@ def download_audio(url: str, output_dir: str = ".", filename: str = None,
         "quiet": quiet,
         "no_warnings": quiet,
         "remote_components": ["ejs:github"],
+        "progress_hooks": [on_download],
+        "postprocessor_hooks": [on_postprocess],
+        "socket_timeout": 20,
     }
 
     # YouTube capa distintos clientes según el video. Probamos varias combinaciones
@@ -118,6 +159,8 @@ def download_audio(url: str, output_dir: str = ".", filename: str = None,
         "tv",
         None,
     ]
+    if not _is_youtube(url):
+        client_attempts = [None]  # los clientes son cosa de YouTube
     last_error = None
 
     _safe_print(f"Descargando audio de: {url}")
@@ -128,6 +171,9 @@ def download_audio(url: str, output_dir: str = ".", filename: str = None,
         try:
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 info = ydl.extract_info(url, download=True)
+                if info and info.get("entries"):
+                    # Una búsqueda devuelve una lista, no la canción.
+                    info = next(iter(info["entries"]))
                 if filename:
                     result_path = target
                 else:
@@ -138,9 +184,17 @@ def download_audio(url: str, output_dir: str = ".", filename: str = None,
                 return result_path
         except (yt_dlp.utils.DownloadError, BrokenPipeError, OSError) as e:
             last_error = e
+            if _is_final_error(str(e)):
+                break
             if client:
                 _safe_print(f"Falló con cliente '{client}', probando siguiente opción... ({e})")
             continue
+        except BaseException:
+            # Descarga cancelada: no dejar trozos en la biblioteca.
+            for partial in partials:
+                Path(partial).unlink(missing_ok=True)
+                Path(f"{partial}.part").unlink(missing_ok=True)
+            raise
 
     # Si el error es de DRM/protección, damos un mensaje corto y accionable
     # para que el frontend lo muestre tal cual al usuario.
@@ -151,7 +205,20 @@ def download_audio(url: str, output_dir: str = ".", filename: str = None,
             "Este video está protegido con DRM y no se puede descargar. "
             "Intenta con otra versión del mismo tema (por ejemplo, un lyric video u otra subida)."
         )
-    if "sign in" in lower or "age" in lower or "confirm" in lower:
+    if any(text in lower for text in _NETWORK_ERRORS):
+        raise RuntimeError("No hay conexión con el servidor. Revisa tu internet y vuelve a intentarlo.")
+    if "private video" in lower:
+        raise RuntimeError("Este video es privado y no se puede descargar.")
+    if "unsupported url" in lower:
+        raise RuntimeError("Ese enlace no es de un sitio compatible.")
+    if any(text in lower for text in _GONE_ERRORS):
+        raise RuntimeError("Este video ya no está disponible. Prueba con otra versión del tema.")
+    if "403" in lower:
+        raise RuntimeError(
+            "YouTube rechazó la descarga (403). Suele arreglarse actualizando yt-dlp: "
+            "uv lock --upgrade-package yt-dlp && uv sync."
+        )
+    if "sign in" in lower or "confirm your age" in lower or "age-restricted" in lower:
         raise RuntimeError(
             "Este video requiere iniciar sesión o verificar edad y no se puede descargar."
         )
@@ -161,14 +228,15 @@ def download_audio(url: str, output_dir: str = ".", filename: str = None,
 
 
 def resolve_audio_source(source: str, output_dir: str = ".", filename: str = None,
-                          force: bool = False) -> Path:
+                          force: bool = False, progress_cb=None) -> Path:
     """
     Punto de entrada único: si `source` es una URL, la descarga y devuelve
     la ruta local del mp3. Si ya es una ruta local, la devuelve tal cual
     (validando que exista).
     """
     if is_url(source):
-        return download_audio(source, output_dir=output_dir, filename=filename, force=force)
+        return download_audio(source, output_dir=output_dir, filename=filename, force=force,
+                              progress_cb=progress_cb)
 
     path = Path(source)
     if not path.is_file():

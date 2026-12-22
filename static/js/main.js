@@ -15,12 +15,15 @@ import { apiPost, setStatus, pollJob, renderProgress, hideProgress } from "./api
 import { enhanceSelect } from "./dropdown.js";
 
 // Módulos con efectos laterales: registran listeners al ser evaluados.
-import "./lyrics.js";
 import "./trim.js";
 import "./studio.js";
 import "./discover.js";
 import "./visualizer.js";
 import "./commands.js";
+import { initActivity } from "./activity.js";
+import { openLyricsFor } from "./lyrics.js";
+import { activateView } from "./nav.js";
+import { showToast } from "./ui.js";
 
 // --- Inicialización ------------------------------------------------
 
@@ -37,6 +40,9 @@ initKaraoke(audioPlayer, karaokeStage, karaokeText);
   document.getElementById("studioLanguage"),
   document.getElementById("studioModel"),
   document.getElementById("videoFontFamily"),
+  document.getElementById("playlistSort"),
+  document.getElementById("playbackSpeed"),
+  document.getElementById("sleepTimer"),
 ].forEach(enhanceSelect);
 
 // Cargar biblioteca de canciones y renderizar la playlist.
@@ -44,6 +50,31 @@ cargarListaCanciones();
 
 // Activar la vista indicada por el hash (ej. /#view-spotify tras OAuth).
 activateFromHash();
+
+// Recuperar las tareas que ya estaban en marcha antes de recargar.
+initActivity();
+
+// Spotify devuelve aquí con ?spotify=… si no se pudo completar el acceso.
+{
+  const params = new URLSearchParams(location.search);
+  const outcome = params.get("spotify");
+  if (outcome) {
+    const messages = {
+      denegado: "No se conectó Spotify: cancelaste el permiso.",
+      caducado: "El inicio de sesión caducó. Vuelve a intentarlo.",
+      error: "Spotify no completó el inicio de sesión. Vuelve a intentarlo.",
+    };
+    showToast(messages[outcome] || messages.error);
+    history.replaceState(null, "", location.pathname + location.hash);
+  }
+}
+
+// En Windows y Linux el atajo es Ctrl, no ⌘.
+if (!/mac|iphone|ipad/i.test(navigator.userAgentData?.platform || navigator.platform || "")) {
+  document.querySelectorAll("[data-mod]").forEach((node) => {
+    node.textContent = node.textContent.replace("⌘", "Ctrl ");
+  });
+}
 
 // --- Download form -------------------------------------------------
 // No justifica un módulo propio por su bajo volumen.
@@ -68,13 +99,22 @@ downloadForm.addEventListener("submit", async (e) => {
       onTick: (job) => renderProgress("download", job),
       onDone: (data) => {
         hideProgress("download");
+        const nombre = data.stem || data.archivo;
         setStatus(
           downloadStatus,
-          `Descargado: ${data.archivo}. ` + (data.letra
+          data.ya_existia ? `«${nombre}» ya estaba en tu biblioteca.` : `Descargada: ${nombre}. ` + (data.letra
             ? "Su letra se añadió automáticamente."
             : "No se encontró su letra en el catálogo; puedes escribirla en «Letras»."),
           "ok"
         );
+        if (!data.letra && !data.ya_existia && data.stem) {
+          const write = document.createElement("button");
+          write.type = "button";
+          write.className = "status-action";
+          write.textContent = "Escribir letra";
+          write.addEventListener("click", () => { activateView("lyrics"); openLyricsFor(data.stem); });
+          downloadStatus.append(" ", write);
+        }
         downloadForm.reset();
         downloadSubmit.disabled = false;
         cargarListaCanciones();

@@ -73,7 +73,7 @@ def test_clip_info_detecta_recortes_sin_lanzar_ffprobe(monkeypatch, tmp_path):
     def boom(*args, **kwargs):
         raise AssertionError("clip_info no debe invocar ffprobe")
 
-    monkeypatch.setattr(library_metadata.subprocess, "run", boom)
+    monkeypatch.setattr(library_metadata.media_probe.subprocess, "run", boom)
     monkeypatch.setattr(library_metadata, "_METADATA_PATH", tmp_path / "meta.json")
     assert library_metadata.clip_info(tmp_path / "Tema (recorte).mp3") == (True, "")
     assert library_metadata.clip_info(tmp_path / "Tema (recorte) (2).mp3")[0] is True
@@ -135,7 +135,7 @@ def test_busqueda_reintenta_sin_parentesis_si_no_hay_resultados(monkeypatch):
     consultas = _fake_catalog(monkeypatch, lambda q: [] if "Teaser" in q else [hit])
     candidatos = search_catalog_covers("Lo Siento BB:/ (Teaser)", "Tainy, Bad Bunny")
     assert [c["cover_url"] for c in candidatos] == ["https://x/cover.jpg"]
-    assert consultas[0] == "Lo Siento BB:/ (Teaser) Tainy"
+    assert "Lo Siento BB:/ (Teaser) Tainy" in consultas[:2]
     assert "Lo Siento BB:/ Tainy" in consultas
 
 

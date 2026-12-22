@@ -16,6 +16,8 @@ tiempos de la letra son absolutos respecto al audio completo.
 
 import argparse
 import math
+import os
+import tempfile
 from functools import lru_cache
 from pathlib import Path
 
@@ -1499,10 +1501,22 @@ def create_tiktok_video(audio_source, lyrics_path, output_path, language="auto",
     export_fps = (
         PLAYER_EXPORT_FPS if layout_style == "player" else TERMINAL_EXPORT_FPS
     )
-    video_clip.write_videofile(
-        str(output_path), fps=export_fps, codec="libx264", audio_codec="aac",
-        ffmpeg_params=["-crf", "18", "-movflags", "+faststart"], logger=logger
-    )
+    # Se escribe aparte y se publica al terminar: cancelar o fallar a mitad ya no
+    # deja un mp4 roto en la galería ni pisa la versión anterior.
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with tempfile.TemporaryDirectory(prefix=".render-", dir=output_path.parent) as workdir:
+            partial = Path(workdir) / "video.mp4"
+            video_clip.write_videofile(
+                str(partial), fps=export_fps, codec="libx264", audio_codec="aac",
+                ffmpeg_params=["-crf", "18", "-movflags", "+faststart"], logger=logger,
+                temp_audiofile_path=workdir,
+            )
+            os.replace(partial, output_path)
+    finally:
+        video_clip.close()
+        audio_clip.close()
     print("¡Video generado exitosamente!")
 
 

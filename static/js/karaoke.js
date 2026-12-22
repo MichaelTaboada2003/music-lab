@@ -11,13 +11,21 @@ let _karaokeActiveLine = null;
 // Líneas y palabras con sus tiempos ya convertidos a número: el bucle de 60 fps
 // no vuelve a consultar el DOM ni a parsear data-attributes.
 let _lines = [];
+let _scroll = null;
+let _cue = null;
+let _cueKey = "";
 export let karaokeRAF = null;
+
+// Aviso de entrada: solo tras un silencio que justifique contar.
+const CUE_MIN_GAP = 4;
+const CUE_SECONDS = 3;
 
 export function getKaraokeData() { return _karaokeData; }
 export function resetKaraoke() {
   _karaokeData = null;
   _karaokeActiveLine = null;
   _lines = [];
+  _setCue(0);
   stopKaraokeLoop();
 }
 
@@ -31,6 +39,7 @@ export function init(audioPlayer, karaokeStage, karaokeText) {
   _audioPlayer = audioPlayer;
   _karaokeStage = karaokeStage;
   _karaokeText = karaokeText;
+  _cue = document.getElementById("karaokeCue");
 
   _audioPlayer.addEventListener("play",    () => { if (!karaokeRAF) _karaokeLoop(); });
   _audioPlayer.addEventListener("pause",   stopKaraokeLoop);
@@ -45,6 +54,20 @@ export function init(audioPlayer, karaokeStage, karaokeText) {
     if (!line || !Number.isFinite(_audioPlayer.duration)) return;
     _audioPlayer.currentTime = Math.max(0, line.start - 0.05);
     if (_audioPlayer.paused) _audioPlayer.play().catch(() => {});
+  });
+
+  // Al volver a una pestaña que siguió sonando, la letra salta al verso actual
+  // en vez de recorrer animada todos los que pasaron.
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden || !_scroll) return;
+    _scroll.style.transition = "none";
+    updateKaraoke();
+    requestAnimationFrame(() => { if (_scroll) _scroll.style.transition = ""; });
+  });
+
+  window.addEventListener("music-lab:lyriclayout", () => {
+    _karaokeActiveLine = null;
+    updateKaraoke();
   });
 
   // El centrado depende del alto del panel: al redimensionar se recalcula.
@@ -96,6 +119,7 @@ export function showKaraoke(stem, data) {
   });
 
   _karaokeText.appendChild(scroll);
+  _scroll = scroll;
   scroll.style.transform = "translateY(0px)";
   updateKaraoke();
 }
@@ -106,7 +130,6 @@ export function showPlainLyrics(texto) {
   _karaokeActiveLine = null;
   _lines = [];
   _karaokeStage.hidden = false;
-  document.getElementById("npLyricsEmpty").style.display = "none";
   _karaokeText.classList.add("plain");
   _karaokeText.innerHTML = "";
   const scroll = document.createElement("div");
@@ -117,7 +140,25 @@ export function showPlainLyrics(texto) {
     div.textContent = line.trim() || " ";
     scroll.appendChild(div);
   });
+  _scroll = null;
   _karaokeText.appendChild(scroll);
+  _karaokeText.scrollTop = 0;
+}
+
+/** Cuenta atrás (3, 2, 1) antes de que vuelva la voz tras un instrumental. */
+function _setCue(beats) {
+  if (!_cue || _cueKey === String(beats)) return;
+  _cueKey = String(beats);
+  _cue.classList.toggle("is-visible", beats > 0);
+  if (beats) _cue.dataset.beats = beats;
+}
+
+function _updateCue(t, nextIndex) {
+  const next = _lines[nextIndex];
+  if (!next) return _setCue(0);
+  const silence = next.start - (_lines[nextIndex - 1]?.end ?? 0);
+  const wait = next.start - t;
+  _setCue(silence >= CUE_MIN_GAP && wait > 0 && wait <= CUE_SECONDS ? Math.ceil(wait) : 0);
 }
 
 function _setWordFill(word, percent) {
@@ -146,13 +187,14 @@ export function updateKaraoke() {
   if (!_karaokeData || !_lines.length) return;
   const t = _audioPlayer.currentTime;
 
-  // Última línea que ya empezó (las líneas van en orden temporal).
-  let activeIndex = 0;
+  // Última línea que ya empezó (las líneas van en orden temporal); -1 en la intro.
+  let activeIndex = -1;
   for (let low = 0, high = _lines.length - 1; low <= high;) {
     const mid = (low + high) >> 1;
     if (_lines[mid].start <= t) { activeIndex = mid; low = mid + 1; } else high = mid - 1;
   }
-  const active = _lines[activeIndex];
+  // En la intro se centra el primer verso, pero sin darlo por empezado.
+  const active = _lines[Math.max(0, activeIndex)];
 
   for (let i = 0; i < _lines.length; i++) {
     const line = _lines[i];
@@ -162,14 +204,19 @@ export function updateKaraoke() {
       line.el.classList.add(state);
       line.el.dataset.state = state;
       line.state = state;
+      if (state === "active") line.el.setAttribute("aria-current", "true");
+      else line.el.removeAttribute("aria-current");
       if (state === "past") _setLineFill(line, 100);
       if (state === "future") _setLineFill(line, 0);
     }
   }
+  if (activeIndex < 0) active.el.classList.add("next"); // legible antes de entrar
+  else _lines[0].el.classList.remove("next");
   _setActiveFill(active, t);
+  _updateCue(t, activeIndex + 1);
 
   if (active.el !== _karaokeActiveLine) {
-    const scroll = _karaokeText.querySelector(".k-scroll");
+    const scroll = _scroll;
     if (!scroll) return;
     _karaokeActiveLine = active.el;
     const offset =

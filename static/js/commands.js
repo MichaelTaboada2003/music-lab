@@ -7,15 +7,16 @@
 
 import {
   audioPlayer, canciones, coverUrl, cycleRepeat, playNext, playPrevious,
-  playStem, seekBy, setVolume, toggleMute, togglePlay, toggleShuffle,
+  playStem, queueNext, seekBy, setSleepTimer, setSpeed, setVolume, toggleFavorite,
+  toggleLyricsFullscreen, toggleMute, togglePlay, toggleShuffle,
 } from "./player.js";
 import { activateView } from "./nav.js";
 import { normalizeText } from "./format.js";
+import { showToast } from "./ui.js";
 
 const dialog = document.getElementById("commandPalette");
 const input = document.getElementById("commandInput");
 const list = document.getElementById("commandList");
-const toast = document.getElementById("appToast");
 
 const ICONS = {
   view: '<path d="M5 12h14"></path><path d="M13 6l6 6-6 6"></path>',
@@ -24,17 +25,6 @@ const ICONS = {
 
 let results = [];
 let selected = 0;
-let toastTimer = null;
-
-/** Aviso breve y no bloqueante (confirma atajos que no tienen otro reflejo visible). */
-export function showToast(message) {
-  if (!toast) return;
-  toast.textContent = message;
-  toast.classList.add("is-visible");
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => toast.classList.remove("is-visible"), 1600);
-}
-
 function _actions() {
   const views = [...document.querySelectorAll(".nav-item[data-view]")].map((btn) => ({
     kind: "view",
@@ -59,9 +49,29 @@ function _actions() {
         document.getElementById("downloadUrl")?.focus();
       },
     },
+    { kind: "action", title: "Marcar o desmarcar como favorita", hint: "L", keywords: "favorita me gusta corazon like", run: () => toggleFavorite() },
+    { kind: "action", title: "Letra a pantalla completa", hint: "F", keywords: "fullscreen karaoke escenario pantalla", run: () => { activateView("player"); toggleLyricsFullscreen(); } },
+    ...[0.75, 1, 1.25, 1.5].map((speed) => ({
+      kind: "action", title: speed === 1 ? "Velocidad normal" : `Velocidad ${speed}×`, keywords: "velocidad speed lento rapido",
+      run: () => { setSpeed(speed); showToast(`Velocidad ${speed}×`); },
+    })),
+    ...[15, 30, 60].map((minutes) => ({
+      kind: "action", title: `Detener la música en ${minutes} min`, keywords: "temporizador dormir sleep timer apagar",
+      run: () => { setSleepTimer(minutes); showToast(`Se detendrá en ${minutes} minutos`); },
+    })),
+    { kind: "action", title: "Ver atajos de teclado", hint: "?", keywords: "ayuda help shortcuts teclas", run: openShortcuts },
     ...views,
   ];
 }
+
+const shortcuts = document.getElementById("shortcutsDialog");
+export function openShortcuts() {
+  if (shortcuts && !shortcuts.open) shortcuts.showModal();
+}
+shortcuts?.addEventListener("click", (event) => {
+  if (event.target === shortcuts || event.target.closest("[data-close]")) shortcuts.close();
+});
+document.getElementById("shortcutsOpenBtn")?.addEventListener("click", openShortcuts);
 
 function _score(haystack, title, tokens) {
   let score = 0;
@@ -113,6 +123,7 @@ function _render() {
     const row = document.createElement("div");
     row.className = "cmd-item" + (index === selected ? " is-selected" : "");
     row.dataset.index = index;
+    row.id = `cmd-option-${index}`;
     row.setAttribute("role", "option");
     row.setAttribute("aria-selected", String(index === selected));
 
@@ -124,7 +135,7 @@ function _render() {
       img.alt = "";
       img.loading = "lazy";
       img.onerror = () => img.remove();
-      img.src = coverUrl(item.song);
+      img.src = coverUrl(item.song, 96);
       icon.appendChild(img);
     } else {
       icon.innerHTML = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[item.kind]}</svg>`;
@@ -160,6 +171,13 @@ function _render() {
     fragment.appendChild(empty);
   }
   list.replaceChildren(fragment);
+  _announceSelected();
+}
+
+/** El foco sigue en el campo: así el lector de pantalla sabe qué fila está elegida. */
+function _announceSelected() {
+  if (results.length) input.setAttribute("aria-activedescendant", `cmd-option-${selected}`);
+  else input.removeAttribute("aria-activedescendant");
 }
 
 function _select(index) {
@@ -170,6 +188,7 @@ function _select(index) {
     row.setAttribute("aria-selected", String(i === selected));
     if (i === selected) row.scrollIntoView({ block: "nearest" });
   });
+  _announceSelected();
 }
 
 function _run(index) {
@@ -198,6 +217,10 @@ if (dialog) {
   input.addEventListener("keydown", (event) => {
     if (event.key === "ArrowDown") { event.preventDefault(); _select(selected + 1); }
     else if (event.key === "ArrowUp") { event.preventDefault(); _select(selected - 1); }
+    else if (event.key === "Enter" && event.shiftKey && results[selected]?.kind === "song") {
+      event.preventDefault();
+      queueNext(results[selected].song.stem);
+    }
     else if (event.key === "Enter") { event.preventDefault(); _run(selected); }
   });
   list.addEventListener("click", (event) => {
@@ -230,7 +253,7 @@ document.addEventListener("keydown", (event) => {
     else openPalette();
     return;
   }
-  if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+  if (event.defaultPrevented || event.repeat && !event.key.startsWith("Arrow") || event.metaKey || event.ctrlKey || event.altKey) return;
   // Con un diálogo abierto o escribiendo, las teclas pertenecen a ese control.
   if (document.querySelector("dialog[open]") || _isTyping(event.target)) return;
   // Los botones y controles propios ya responden a Espacio/flechas.
@@ -269,6 +292,16 @@ document.addEventListener("keydown", (event) => {
       break;
     case "r": case "R":
       showToast(cycleRepeat());
+      break;
+    case "l": case "L":
+      toggleFavorite();
+      break;
+    case "f": case "F":
+      if (document.body.dataset.activeView === "player") toggleLyricsFullscreen();
+      break;
+    case "?":
+      event.preventDefault();
+      openShortcuts();
       break;
     case "/":
       event.preventDefault();

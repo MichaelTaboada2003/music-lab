@@ -59,11 +59,20 @@
 * **Recortes con Letra Heredada:** Al recortar, el fragmento nace con los versos que suenan en él; si la canción completa ya estaba sincronizada, hereda también el karaoke sin volver a pasar Whisper.
 * **Recortes Separados y Limpieza en un Clic:** Los recortes ya no aparecen en el reproductor: viven en «Recortar», con acceso directo a su letra y a crear el video, y un botón que manda a la papelera todos los que ya tienen video exportado.
 
+* **Biblioteca a tu Manera:** Favoritas, filtros (karaoke, sin letra), orden por título, artista, fecha o duración, cola «a continuación» y aleatorio sin repeticiones. «Siguiente» respeta el filtro y el orden elegidos.
+* **Letra a Pantalla Completa (`F`):** Tamaño ajustable y cuenta de entrada antes de que vuelva la voz tras un instrumental.
+* **Velocidad y Temporizador:** De 0.5× a 2× sin cambiar el tono, y apagado a los 15, 30 o 60 minutos o al acabar la canción.
+* **Tareas Siempre a la Vista:** Descargas, sincronizaciones y videos muestran su progreso desde cualquier sección, sobreviven a una recarga y se pueden cancelar. Las pesadas se ejecutan de una en una.
+* **Atajos:** Pulsa `?` para ver la lista completa.
+
 ### 🎤 2. Sincronización Automática de Karaoke por IA
 * **Alineación Forzada (Forced Alignment):** Utiliza **Whisper Timestamped** para mapear fonemas con la letra escrita, detectando el milisegundo exacto de inicio y fin de cada palabra.
 * **Aislamiento Vocal con Demucs (htdemucs):** Separa la pista vocal de la instrumental mediante redes neuronales convolucionales profundas para una sincronización inmune al ruido de fondo o baterías fuertes.
 * **Detección de Actividad de Voz (VAD):** Emplea **Auditok** para descartar silencios y optimizar el procesamiento.
 * **Modo Karaoke en Vivo:** Pantalla dividida con reproducción instrumental y resaltado dinámico de la letra sincronizada en tiempo real.
+
+* **Corregir sin Perder el Karaoke:** Si solo cambian erratas o saltos de línea, la letra conserva los tiempos ya calculados.
+* **Exportación con Tiempos:** LRC, LRC por palabra, SRT y VTT desde la vista Letras.
 
 ### 🎬 3. Generador de Videos Verticales (TikTok / Reels / Shorts)
 * **Exportación en Alta Definición (1080x1920):** Renderizado de fragmentos seleccionados en MP4 con sincronización lírica precisa.
@@ -168,7 +177,8 @@ La aplicación estará disponible en `http://127.0.0.1:8000`.
 music-lab/
 ├── app/                        # Backend FastAPI
 │   ├── config.py               # Rutas, directorios y variables de entorno
-│   ├── jobs.py                 # Gestor de tareas asíncronas en background
+│   ├── jobs.py                 # Tareas en background: cola, progreso y cancelación
+│   ├── security.py             # Rechaza escrituras de otras webs hacia la app local
 │   ├── utils.py                # Funciones auxiliares de sanitización y formato
 │   └── routers/                # Endpoints agrupados por dominio
 │       ├── audio_quality.py    # Soundcheck y análisis de calidad
@@ -176,6 +186,7 @@ music-lab/
 │       ├── karaoke.py          # Separación vocal y sincronización
 │       ├── songs.py            # Descarga, recorte, carátulas y metadatos
 │       ├── spotify.py          # OAuth y búsqueda en Spotify
+│       ├── system.py           # Estado de herramientas y disco
 │       └── video.py            # Renderizado y exportación de video
 ├── docs/                       # Documentación y recursos gráficos
 │   └── screenshots/            # Capturas de la interfaz y demostraciones
@@ -183,7 +194,9 @@ music-lab/
 │   ├── index.html              # Estructura principal
 │   ├── style.css               # Sistema de diseño y Glassmorphism UI
 │   └── js/                     # Módulos ES6
-│       ├── api.js              # Cliente HTTP y polling de jobs
+│       ├── activity.js         # Panel de tareas en marcha
+│       ├── api.js              # Cliente HTTP, caché de biblioteca y polling de jobs
+│       ├── dropdown.js         # Desplegables accesibles con buscador
 │       ├── discover.js         # Módulo de Spotify y recomendaciones
 │       ├── karaoke.js          # Motor de letras en vivo
 │       ├── lyrics.js           # Editor y gestor de letras
@@ -192,6 +205,7 @@ music-lab/
 │       ├── player.js           # Lógica del reproductor y playlist
 │       ├── trim.js             # Vista de recorte con línea de tiempo
 │       ├── studio.js           # Flujo de trabajo del estudio de video
+│       ├── ui.js               # Avisos, confirmaciones y un solo sonido a la vez
 │       └── visualizer.js       # Motor de iluminación acústica Web Audio API
 ├── tests/                      # Suite de pruebas automatizadas
 │   ├── test_audio_trim.py      # Pruebas de recorte y validación de rangos
@@ -202,7 +216,10 @@ music-lab/
 ├── audio_trim.py               # Recorte de fragmentos de audio con ffmpeg
 ├── library_artwork.py          # Extracción y redimensionado de carátulas
 ├── library_metadata.py         # Gestor de fichas técnicas JSON
+├── lyrics_export.py            # Exportación LRC, SRT y VTT
 ├── lyrics_sync.py              # Pipeline Whisper + VAD + Alignment
+├── media_probe.py              # Duración y etiquetas con caché en disco
+├── waveform.py                 # Forma de onda para la vista Recortar
 ├── music_lab.py                # Lanzador de escritorio
 ├── pyproject.toml              # Definición de dependencias y proyecto
 ├── lyric_styles.py             # Renderizadores de los formatos Color y Terminal

@@ -5,7 +5,7 @@ tras un cambio.
 """
 
 from fastapi import APIRouter
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 
 from ..config import STATIC_DIR
 
@@ -27,6 +27,13 @@ def index():
         if disk_path.is_file():
             version = int(disk_path.stat().st_mtime)
             html = html.replace(href, f"{href}?v={version}")
+    # Los módulos se importan en cadena (main → player → api…): anunciarlos aquí
+    # permite pedirlos todos a la vez en lugar de nivel a nivel.
+    preload = "".join(
+        f'<link rel="modulepreload" href="/static/js/{module.name}">\n'
+        for module in sorted((STATIC_DIR / "js").glob("*.js")) if module.name != "main.js"
+    )
+    html = html.replace("</head>", f"{preload}</head>", 1)
     return HTMLResponse(
         html,
         headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
@@ -39,6 +46,17 @@ _FAVICON = (
     '<g fill="none" stroke="#1ed760" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">'
     '<path d="M26 44V17l22-4v27"/><circle cx="20" cy="44" r="6"/><circle cx="42" cy="40" r="6"/></g></svg>'
 )
+
+
+@router.get("/manifest.webmanifest")
+def manifest():
+    """Permite instalar Music Lab como aplicación desde el navegador."""
+    return JSONResponse({
+        "name": "Music Lab", "short_name": "Music Lab", "lang": "es",
+        "start_url": "/", "display": "standalone",
+        "background_color": "#0c0c0e", "theme_color": "#0c0c0e",
+        "icons": [{"src": "/favicon.ico", "sizes": "any", "type": "image/svg+xml"}],
+    }, media_type="application/manifest+json", headers={"Cache-Control": "max-age=86400"})
 
 
 @router.get("/favicon.ico")

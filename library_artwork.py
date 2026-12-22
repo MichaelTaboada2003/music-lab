@@ -7,6 +7,7 @@ Se valida la relevancia del título para evitar asociar portadas de canciones er
 """
 
 import hashlib
+import io
 import json
 import os
 import re
@@ -16,9 +17,13 @@ import tempfile
 import threading
 import time
 import unicodedata
+from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from urllib.parse import quote, urlencode
+from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import Request, urlopen
+
+from PIL import Image, ImageOps
 
 _BASE_DIR = Path(__file__).resolve().parent
 CANCIONES_DIR = _BASE_DIR / "canciones"
@@ -35,7 +40,15 @@ _CATALOG_VERSION = 2
 # catálogos no se distinguen de una búsqueda vacía) o un catálogo que aún no
 # tenía la canción. Pasado este tiempo se vuelve a buscar.
 _MISSING_RETRY_S = 24 * 3600
+# Protege solo el índice. Buscar una portada puede tardar segundos (red, ffmpeg)
+# y antes bloqueaba las portadas de toda la biblioteca: ahora cada canción
+# espera únicamente por la suya.
 _LOCK = threading.Lock()
+_SONG_LOCKS: dict[str, threading.Lock] = defaultdict(threading.Lock)
+MAX_COVER_PX = 1000
+THUMB_SIZES = (96, 320, 640)
+# De dónde se aceptan imágenes: los CDN de los catálogos que consultamos.
+_IMAGE_HOSTS = ("dzcdn.net", "deezer.com", "mzstatic.com", "scdn.co")
 _USER_AGENT = "Music-Lab/1.0 (local artwork resolver; +https://github.com)"
 # Recortes anteriores a la marca kind/clip_of: el origen se deduce del nombre.
 _CLIP_SUFFIX_RE = re.compile(r"\s*\(recorte\)(\s*\(\d+\))?$", re.IGNORECASE)
@@ -125,12 +138,30 @@ def _cover_path(song: Path) -> Path:
     return COVERS_DIR / f"{_cache_key(song)}.jpg"
 
 
+_index_cache: tuple[tuple, dict] | None = None
+
+
 def _read_cache() -> dict:
+    """Índice de portadas; se relee solo si cambió en disco."""
+    global _index_cache
     try:
-        data = json.loads(_CACHE_PATH.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except (OSError, json.JSONDecodeError):
+        stat = _CACHE_PATH.stat()
+        stamp = (str(_CACHE_PATH), stat.st_mtime_ns, stat.st_size)
+        cached = _index_cache
+        if cached is None or cached[0] != stamp:
+            data = json.loads(_CACHE_PATH.read_text(encoding="utf-8"))
+            cached = (stamp, data if isinstance(data, dict) else {})
+            _index_cache = cached
+        return dict(cached[1])
+    except (OSError, ValueError):
         return {}
+
+
+def _remember(stem: str, entry: dict) -> None:
+    with _LOCK:
+        cache = _read_cache()
+        cache[stem] = entry
+        _write_cache(cache)
 
 
 def _write_cache(data: dict) -> None:
@@ -163,23 +194,57 @@ def _extract_embedded(song: Path, output: Path) -> bool:
         return False
 
 
+def _store_image(data: bytes, output: Path) -> bool:
+    """Valida la imagen y la guarda como JPEG de tamaño razonable.
+
+    Abrirla de verdad (y no solo mirar la cabecera) descarta archivos dañados,
+    y permite aceptar WebP o PNG aunque la portada se sirva siempre en JPEG."""
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            image.load()
+            plain_jpeg = (
+                image.format == "JPEG" and image.mode == "RGB"
+                and max(image.size) <= MAX_COVER_PX
+                and image.getexif().get(0x0112, 1) == 1
+            )
+            if min(image.size) < 32:
+                return False
+            if plain_jpeg:
+                output.write_bytes(data)  # ya sirve: no se recomprime
+                return True
+            image = ImageOps.exif_transpose(image)
+            if image.mode in ("RGBA", "LA", "P"):
+                image = image.convert("RGBA")
+                canvas = Image.new("RGB", image.size, (18, 18, 20))
+                canvas.paste(image, mask=image.getchannel("A"))
+                image = canvas
+            image = image.convert("RGB")
+            image.thumbnail((MAX_COVER_PX, MAX_COVER_PX), Image.LANCZOS)
+            image.save(output, format="JPEG", quality=90, optimize=True)
+            return True
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+        return False
+
+
+def _is_catalog_image(url: str) -> bool:
+    """Solo imágenes de los catálogos: ni file:// ni direcciones de la red local."""
+    parts = urlsplit(url or "")
+    host = (parts.hostname or "").lower()
+    return parts.scheme in ("http", "https") and any(
+        host == allowed or host.endswith("." + allowed) for allowed in _IMAGE_HOSTS)
+
+
 def _download_image(url: str, output: Path) -> bool:
-    """Descarga una imagen validando su contenido."""
-    if not url:
+    """Descarga una imagen de catálogo validando su contenido."""
+    if not _is_catalog_image(url):
         return False
     try:
         request = Request(url, headers={"User-Agent": _USER_AGENT})
         with urlopen(request, timeout=6) as response:
             data = response.read(6_000_000)
-        # Validar tamaño mínimo y encabezado JPEG (\xff\xd8) o PNG (\x89PNG)
-        if len(data) < 1024:
-            return False
-        if not (data.startswith(b"\xff\xd8") or data.startswith(b"\x89PNG")):
-            return False
-        output.write_bytes(data)
-        return True
-    except (OSError, ValueError, UnicodeDecodeError):
+    except (OSError, ValueError):
         return False
+    return _store_image(data, output)
 
 
 def search_catalog_covers(title: str, artist: str = "", limit: int = 8) -> list[dict]:
@@ -231,26 +296,29 @@ def search_catalog_covers(title: str, artist: str = "", limit: int = 8) -> list[
                 "rank": rank,
             })
 
-    def search_deezer(q: str) -> None:
+    def search_deezer(q: str) -> list[tuple]:
         # Excelente cobertura de música urbana/latina, carátulas 1000x1000 sin compresión.
+        found = []
         try:
             url = f"https://api.deezer.com/search?q={quote(q)}"
             req = Request(url, headers=headers)
             with urlopen(req, timeout=4) as resp:
                 data = json.loads(resp.read().decode("utf-8")).get("data", [])
         except Exception:
-            return
+            return found
         for item in data[:6]:
             album = item.get("album") or {}
             cover_url = album.get("cover_xl") or album.get("cover_big")
-            consider(
+            found.append((
                 item.get("title", ""), (item.get("artist") or {}).get("name", ""),
                 album.get("title", ""), cover_url, album.get("cover_medium"),
                 "deezer", item.get("rank", 0) or 0,
-            )
+            ))
+        return found
 
-    def search_itunes(q: str) -> None:
+    def search_itunes(q: str) -> list[tuple]:
         # Respaldo secundario.
+        found = []
         try:
             url = "https://itunes.apple.com/search?" + urlencode({
                 "term": q, "entity": "song", "limit": 5,
@@ -259,23 +327,31 @@ def search_catalog_covers(title: str, artist: str = "", limit: int = 8) -> list[
             with urlopen(req, timeout=4) as resp:
                 results = json.loads(resp.read().decode("utf-8")).get("results", [])
         except Exception:
-            return
+            return found
         for item in results:
             raw_cover = item.get("artworkUrl100", "")
             if not raw_cover:
                 continue
-            consider(
+            found.append((
                 item.get("trackName", ""), item.get("artistName", ""),
                 item.get("collectionName", ""), raw_cover.replace("100x100bb", "600x600bb"),
                 raw_cover, "itunes", 0,
-            )
+            ))
+        return found
 
-    for round_queries in (queries, fallback):
-        if candidates:
-            break
-        for provider in (search_deezer, search_itunes):
-            for q in round_queries:
-                provider(q)
+    # Los catálogos se consultan a la vez; los resultados se evalúan en orden
+    # fijo para que gane siempre el mismo candidato.
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for round_queries in (queries, fallback):
+            if candidates:
+                break
+            pending = [
+                pool.submit(provider, q)
+                for provider in (search_deezer, search_itunes) for q in round_queries
+            ]
+            for request in pending:
+                for result in request.result():
+                    consider(*result)
 
     candidates.sort(key=lambda x: (x["score"], x["rank"]), reverse=True)
     return candidates[:limit]
@@ -320,16 +396,50 @@ def _origin_of_clip(song: Path) -> Path | None:
     return origen if origen and origen != song else None
 
 
+def _discard_thumbnails(song: Path) -> None:
+    for size in THUMB_SIZES:
+        _thumb_path(song, size).unlink(missing_ok=True)
+
+
+def _thumb_path(song: Path, size: int) -> Path:
+    return COVERS_DIR / "thumbs" / f"{_cache_key(song)}-{size}.jpg"
+
+
+def thumbnail(song: Path, cover: Path, size: int) -> Path:
+    """Versión reducida de la portada. Una lista de 30 canciones descargaba y
+    decodificaba 30 imágenes de 1000 px para pintarlas a 36."""
+    size = next((allowed for allowed in THUMB_SIZES if allowed >= size), None)
+    if size is None:
+        return cover
+    target = _thumb_path(song, size)
+    try:
+        # La copia hereda la fecha de la portada: si no coincide, es de otra.
+        stamp = cover.stat().st_mtime_ns
+        if target.is_file() and target.stat().st_mtime_ns == stamp:
+            return target
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with Image.open(cover) as image:
+            image.draft("RGB", (size * 2, size * 2))
+            image = ImageOps.fit(image.convert("RGB"), (size, size), Image.LANCZOS)
+            temp = target.with_suffix(f".{threading.get_ident()}.tmp")
+            image.save(temp, format="JPEG", quality=84, optimize=True)
+        os.utime(temp, ns=(stamp, stamp))
+        os.replace(temp, target)
+        return target
+    except (OSError, ValueError):
+        return cover
+
+
 def resolve_cover(song: Path) -> Path | None:
     """Devuelve una carátula local o ``None`` si corresponde usar el fallback UI."""
     origen = _origin_of_clip(song)
     cover_origen = resolve_cover(origen) if origen else None
 
-    fingerprint = song.stat().st_mtime_ns
     output = _cover_path(song)
-    with _LOCK:
-        cache = _read_cache()
-        entry = cache.get(song.stem, {})
+    with _SONG_LOCKS[song.stem]:
+        fingerprint = song.stat().st_mtime_ns
+        with _LOCK:
+            entry = _read_cache().get(song.stem, {})
         vigente = entry.get("fingerprint") == fingerprint
         if entry.get("source") == "catalog" or entry.get("status") == "missing":
             vigente = vigente and entry.get("catalog_v") == _CATALOG_VERSION
@@ -337,11 +447,11 @@ def resolve_cover(song: Path) -> Path | None:
             vigente = vigente and time.time() - entry.get("checked_at", 0) < _MISSING_RETRY_S
         # Si la canción es un recorte y el tema original tiene portada, asegurarse
         # de que el recorte mantenga la portada del original actualizada: se
-        # vuelve a copiar cuando el original cambió de portada.
+        # vuelve a copiar cuando el original cambió de portada. Una portada
+        # elegida a mano para el recorte se respeta.
         origin_stamp = cover_origen.stat().st_mtime_ns if cover_origen is not None else None
-        if cover_origen is not None and (
-            not vigente
-            or entry.get("source") != "clip-origin"
+        if cover_origen is not None and entry.get("source") != "manual" and (
+            entry.get("source") != "clip-origin"
             or entry.get("origin_stamp") != origin_stamp
         ):
             vigente = False
@@ -352,7 +462,6 @@ def resolve_cover(song: Path) -> Path | None:
             if entry.get("status") == "missing":
                 return None
 
-        output.unlink(missing_ok=True)
         temp_output = output.with_suffix(".tmp.jpg")
         temp_output.unlink(missing_ok=True)
 
@@ -369,62 +478,62 @@ def resolve_cover(song: Path) -> Path | None:
             source = "catalog"
         if source == "catalog" and not _download_catalog_artwork(song, temp_output):
             temp_output.unlink(missing_ok=True)
-            cache[song.stem] = {
+            output.unlink(missing_ok=True)
+            _remember(song.stem, {
                 "fingerprint": fingerprint, "status": "missing",
                 "catalog_v": _CATALOG_VERSION, "checked_at": time.time(),
-            }
-            _write_cache(cache)
+            })
             return None
 
         os.replace(temp_output, output)
-        cache[song.stem] = {
+        entry = {
             "fingerprint": fingerprint, "status": "ready", "source": source,
             "catalog_v": _CATALOG_VERSION,
         }
         if source == "clip-origin":
-            cache[song.stem]["origin_stamp"] = origin_stamp
-        _write_cache(cache)
+            entry["origin_stamp"] = origin_stamp
+        _remember(song.stem, entry)
         return output
 
 
 def apply_custom_cover(song: Path, image_data: bytes | None = None, image_url: str | None = None) -> bool:
     """Aplica una carátula personalizada (por bytes o descargada de una URL) y actualiza la caché."""
     output = _cover_path(song)
-    temp_output = output.with_suffix(".tmp.jpg")
-    temp_output.unlink(missing_ok=True)
-
-    success = False
-    if image_url:
-        success = _download_image(image_url, temp_output)
-    elif image_data:
-        if len(image_data) >= 1024 and (image_data.startswith(b"\xff\xd8") or image_data.startswith(b"\x89PNG")):
-            temp_output.write_bytes(image_data)
-            success = True
-
-    if not success or not temp_output.is_file():
-        temp_output.unlink(missing_ok=True)
-        return False
-
-    with _LOCK:
-        os.replace(temp_output, output)
-        cache = _read_cache()
-        cache[song.stem] = {
+    temp_output = output.with_suffix(".custom.jpg")
+    with _SONG_LOCKS[song.stem]:
+        try:
+            if image_url:
+                success = _download_image(image_url, temp_output)
+            else:
+                success = bool(image_data) and _store_image(image_data, temp_output)
+            if not success:
+                return False
+            os.replace(temp_output, output)
+        finally:
+            temp_output.unlink(missing_ok=True)
+        _remember(song.stem, {
             "fingerprint": song.stat().st_mtime_ns,
             "status": "ready",
             "source": "manual",
-        }
-        _write_cache(cache)
-
+        })
     return True
 
 
 def invalidate_cover(song: Path) -> None:
     """Obliga a reevaluar la búsqueda si se corrigen título o artista."""
-    with _LOCK:
-        cache = _read_cache()
-        cache.pop(song.stem, None)
-        _write_cache(cache)
+    with _SONG_LOCKS[song.stem]:
+        with _LOCK:
+            cache = _read_cache()
+            if cache.pop(song.stem, None) is not None:
+                _write_cache(cache)
         _cover_path(song).unlink(missing_ok=True)
+        _discard_thumbnails(song)
+
+
+def has_manual_cover(song: Path) -> bool:
+    """La portada la eligió la persona: corregir el título no debe borrarla."""
+    with _LOCK:
+        return _read_cache().get(song.stem, {}).get("source") == "manual"
 
 
 def drop_cover(song: Path) -> None:

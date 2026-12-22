@@ -1,15 +1,21 @@
 """
 Endpoints de karaoke (sincronización letra ↔ audio con Whisper).
   - GET  /api/karaoke/{stem}       → lee la cache .sync.json si existe
+  - GET  /api/karaoke/{stem}/exportar?formato= → descarga .lrc / .srt / .vtt
   - POST /api/sincronizar/{stem}   → lanza job de sincronización
 """
 
 import json
 import math
-from typing import Optional
+from typing import Literal, Optional
+from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import Response
 from pydantic import BaseModel
+
+import lyrics_export
+from library_metadata import get_metadata
 
 from lyrics_sync import (
     _atomic_json_write,
@@ -41,8 +47,8 @@ def api_karaoke_cache(stem: str):
     inst_path = instrumental_path_for(stem)
     tiene_vocals = voc_path.is_file()
     tiene_pista = cached_stem_is_current(inst_path, song)
-    vocals_url = f"/vocals/{voc_path.name}" if tiene_vocals else None
-    pista_url = f"/vocals/{inst_path.name}" if tiene_pista else None
+    vocals_url = f"/vocals/{quote(voc_path.name)}" if tiene_vocals else None
+    pista_url = f"/vocals/{quote(inst_path.name)}" if tiene_pista else None
 
     base_payload = {
         "tiene_vocals": tiene_vocals,
@@ -74,6 +80,28 @@ def api_karaoke_cache(stem: str):
     }
 
 
+@router.get("/api/karaoke/{stem}/exportar")
+def api_exportar_letra(stem: str, formato: Literal["lrc", "elrc", "srt", "vtt"] = "lrc"):
+    """Letra sincronizada para usarla en otro reproductor o editor de video."""
+    song = find_song(stem)
+    try:
+        data = json.loads(sync_cache_path_for(stem).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise HTTPException(404, "Sincroniza la canción antes de exportar la letra.") from exc
+    if not sync_cache_is_current(data, str(song), str(lyrics_path_for(stem))):
+        raise HTTPException(409, "La letra o el audio cambiaron. Vuelve a sincronizar antes de exportar.")
+    metadata = get_metadata(song)
+    try:
+        text = lyrics_export.export_lyrics(
+            data.get("stanzas", []), formato, metadata["title"], metadata["artist"])
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    extension = "lrc" if formato == "elrc" else formato
+    return Response(text, media_type="text/plain; charset=utf-8", headers={
+        "Content-Disposition": f"attachment; filename*=UTF-8''{quote(f'{stem}.{extension}')}",
+    })
+
+
 class SyncRequest(BaseModel):
     language: str = "auto"
     model: str = "medium"
@@ -93,11 +121,12 @@ def api_preparar_pista(stem: str):
         from vocal_separator import separate_instrumental
 
         progress_cb("Separando voz e instrumental (Demucs)", None)
-        separate_instrumental(str(song))
+        separate_instrumental(str(song), progress_cb=progress_cb)
         progress_cb("Pista instrumental lista", 100)
         return {"lista": True}
 
-    job_id = start_job(_tarea, key=f"instrumental:{stem}")
+    job_id = start_job(_tarea, key=f"instrumental:{stem}", kind="pista", stem=stem,
+                       label=get_metadata(song)["title"], heavy=True)
     return {"lista": False, "job_id": job_id}
 
 
@@ -202,5 +231,6 @@ def api_sincronizar(stem: str, payload: SyncRequest):
             progress_cb=progress_cb,
         )
 
-    job_id = start_job(_tarea, key=f"sync:{stem}")
+    job_id = start_job(_tarea, key=f"sync:{stem}", kind="sincronizar", stem=stem,
+                       label=get_metadata(song)["title"], heavy=True)
     return {"job_id": job_id}

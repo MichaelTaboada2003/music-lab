@@ -72,6 +72,18 @@ def sanitize_name(name: str) -> str:
     return re.sub(r"\s+", " ", limpio).strip(" .")[:120]
 
 
+def base_name(name: str, extensions=(".mp3", ".wav", ".m4a", ".webm", ".ogg", ".flac")) -> str:
+    """Nombre escrito por la persona, sin la extensión si la puso.
+
+    ``Path(...).stem`` cortaba por cualquier punto: "Sr. X" se quedaba en "Sr"."""
+    name = (name or "").strip()
+    for extension in extensions:
+        if name.lower().endswith(extension):
+            name = name[: -len(extension)]
+            break
+    return sanitize_name(name)
+
+
 def _embed_cover(audio_path: Path, cover: Path) -> bool:
     """Incrusta `cover` como carátula del archivo. El corte se hace sin pistas
     de video (la portada es una de ellas), así que se vuelve a añadir en una
@@ -163,7 +175,7 @@ def trim_audio(
     destino_dir = Path(output_dir) if output_dir else source.parent
     destino_dir.mkdir(parents=True, exist_ok=True)
     extension = source.suffix.lower() if source.suffix.lower() in _CODECS else _DEFAULT_EXT
-    base = sanitize_name(Path(filename).stem if filename else f"{source.stem} (recorte)")
+    base = base_name(filename) if filename else sanitize_name(f"{source.stem} (recorte)")
     if not base:
         raise ValueError("El nombre del recorte no es válido.")
 

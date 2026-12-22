@@ -17,3 +17,5 @@ spotify_auth.json
 .video_posters/
 .video_index.json
 .papelera/
+.waveforms/
+.media_index.json

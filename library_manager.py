@@ -26,6 +26,7 @@ from pathlib import Path
 
 import library_artwork
 import library_metadata
+import waveform
 
 BASE_DIR = Path(__file__).resolve().parent
 CANCIONES_DIR = BASE_DIR / "canciones"
@@ -134,24 +135,19 @@ def _part_info(files: list[Path]):
     }
 
 
-def _known_files(songs: list[Path]) -> set[str]:
-    known = set()
-    for song in songs:
-        for files in song_parts(song.stem).values():
-            known.update(p.name for p in files)
-    return known
-
-
 def inventory() -> dict:
     """Canciones con el tamaño de cada parte, archivos huérfanos y totales."""
     songs = sorted(
-        (p for p in CANCIONES_DIR.iterdir() if p.is_file() and p.suffix.lower() in AUDIO_EXTS),
+        (p for p in CANCIONES_DIR.iterdir()
+         if p.suffix.lower() in AUDIO_EXTS and not p.name.startswith(".") and p.is_file()),
         key=lambda p: p.stem.lower(),
     ) if CANCIONES_DIR.is_dir() else []
 
     items, totals = [], {key: 0 for key in PARTS}
+    known = set()
     for song in songs:
         parts = song_parts(song.stem)
+        known.update(p.name for files in parts.values() for p in files)
         info = {key: _part_info(files) for key, files in parts.items()}
         sizes = {key: (value["size"] if value else 0) for key, value in info.items()}
         for key, size in sizes.items():
@@ -168,7 +164,6 @@ def inventory() -> dict:
             "mtime": song.stat().st_mtime,
         })
 
-    known = _known_files(songs)
     orphans = []
     for directory, label in ((LETRAS_DIR, "letras"), (VOCALS_DIR, "vocals")):
         if not directory.is_dir():
@@ -233,6 +228,7 @@ def _drop_derived_caches(stem: str, audio: Path | None) -> None:
     """Descarta portada y medición de calidad: se regeneran cuando hagan falta."""
     if audio is not None:
         library_artwork.drop_cover(audio)
+        waveform.forget(audio)
     if QUALITY_PATH.is_file():
         try:
             data = json.loads(QUALITY_PATH.read_text(encoding="utf-8"))
@@ -324,6 +320,12 @@ def delete_orphans(files: list[dict]) -> dict | None:
         return _move_to_trash("Archivos sin canción", paths, ["orphans"], {})
 
 
+def delete_video(path: Path) -> dict:
+    """Mueve un video a la papelera, como el resto de la biblioteca."""
+    with _LOCK:
+        return _move_to_trash(path.stem, [path], ["video"], {})
+
+
 def list_trash() -> list[dict]:
     entries = []
     if TRASH_DIR.is_dir():
@@ -355,10 +357,18 @@ def restore(entry_id: str) -> dict:
             raise LibraryError(
                 "No se puede restaurar: ya existe "
                 + ", ".join(Path(c).name for c in clashes[:3]) + ".", 409)
-        for item in manifest["files"]:
-            destination = BASE_DIR / item["rel"]
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.move(str(folder / "files" / item["rel"]), str(destination))
+        done = []
+        try:
+            for item in manifest["files"]:
+                source, destination = folder / "files" / item["rel"], BASE_DIR / item["rel"]
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(source), str(destination))
+                done.append((source, destination))
+        except OSError as exc:
+            # O vuelve todo o no vuelve nada: la papelera conserva el resto.
+            for source, destination in done:
+                shutil.move(str(destination), str(source))
+            raise LibraryError(f"No se pudo restaurar: {exc}", 500) from exc
         metadata = (manifest.get("state") or {}).get("metadata")
         if metadata and manifest.get("stem"):
             library_metadata.set_override(manifest["stem"], metadata)
