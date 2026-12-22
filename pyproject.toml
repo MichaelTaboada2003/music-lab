@@ -70,5 +70,5 @@ dependencies = [
     "urllib3==2.7.0",
     "uvicorn==0.38.0",
     "whisper-timestamped==1.15.9",
-    "yt-dlp==2026.7.4",
+    "yt-dlp==2026.12.12",
 ]
