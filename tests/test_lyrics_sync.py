@@ -1,5 +1,7 @@
 import os
+import time
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -110,6 +112,58 @@ class WhisperPrecisionTests(unittest.TestCase):
             lyrics_sync._MODEL_CACHE.update(original_cache)
 
         self.assertIs(captured.get("fp16"), False)
+
+
+class ModelReleaseTests(unittest.TestCase):
+    """El modelo ocupa varios GB: no debe quedarse cargado sin uso."""
+
+    def setUp(self):
+        self.loads = []
+
+        class _FakeWhisper:
+            @staticmethod
+            def load_model(name, device="cpu"):
+                self.loads.append(name)
+                return object()
+
+        for patcher in (
+            patch.object(lyrics_sync, "whisper", _FakeWhisper),
+            patch.dict(lyrics_sync._MODEL_CACHE, clear=True),
+            patch.object(lyrics_sync, "_empty_gpu_cache"),
+            patch.object(lyrics_sync, "MODEL_IDLE_SECONDS", 0.05),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def _wait_released(self):
+        deadline = time.monotonic() + 3
+        while lyrics_sync._MODEL_CACHE and time.monotonic() < deadline:
+            time.sleep(0.01)
+        return not lyrics_sync._MODEL_CACHE
+
+    def test_se_libera_tras_la_inactividad_y_se_recarga_al_volver(self):
+        with lyrics_sync._borrow_model("tiny"):
+            pass
+        self.assertTrue(self._wait_released())
+        with lyrics_sync._borrow_model("tiny"):
+            pass
+        self.assertEqual(self.loads, ["tiny", "tiny"])
+        self.assertTrue(self._wait_released())
+
+    def test_no_se_libera_mientras_se_usa(self):
+        with lyrics_sync._borrow_model("tiny"):
+            pass
+        with lyrics_sync._borrow_model("tiny"):
+            time.sleep(0.15)  # vence el plazo del primer uso
+            lyrics_sync._release_models()
+            self.assertTrue(lyrics_sync._MODEL_CACHE)
+        self.assertEqual(self.loads, ["tiny"])
+        self.assertTrue(self._wait_released())
+
+    def test_un_fallo_tambien_programa_la_liberacion(self):
+        with self.assertRaises(RuntimeError), lyrics_sync._borrow_model("tiny"):
+            raise RuntimeError("audio dañado")
+        self.assertTrue(self._wait_released())
 
 
 class LeadingPadTests(unittest.TestCase):

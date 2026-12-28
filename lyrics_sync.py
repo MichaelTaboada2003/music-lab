@@ -19,6 +19,7 @@ Uso como librería:
 
 import argparse
 import difflib
+import gc
 import hashlib
 import json
 import math
@@ -26,7 +27,9 @@ import os
 import re
 import sys
 import tempfile
+import threading
 import unicodedata
+from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
 
@@ -68,7 +71,14 @@ ALIGN_LYRIC_GAP_SCORE = -0.7
 ALIGN_TRANSCRIPT_GAP_SCORE = -0.45
 ALIGN_FUZZY_THRESHOLD = 0.82
 
+# El modelo se conserva entre canciones para no recargarlo en cada una, pero
+# `medium` ocupa varios GB (en Mac, memoria de GPU y RAM son la misma): tras un
+# rato sin transcribir se suelta en vez de retenerlo hasta apagar el servidor.
+MODEL_IDLE_SECONDS = 300
 _MODEL_CACHE = {}
+_model_lock = threading.Lock()
+_model_users = 0
+_model_timer = None
 
 
 def normalize_word(word: str) -> str:
@@ -243,6 +253,45 @@ def _get_model(model_name: str):
     return _MODEL_CACHE[key]
 
 
+@contextmanager
+def _borrow_model(model_name: str):
+    """Presta el modelo y programa su liberación cuando nadie lo usa."""
+    global _model_users, _model_timer
+    with _model_lock:
+        if _model_timer:
+            _model_timer.cancel()
+            _model_timer = None
+        _model_users += 1
+    try:
+        yield _get_model(model_name)
+    finally:
+        _empty_gpu_cache()  # búferes temporales de esta canción, no el modelo
+        with _model_lock:
+            _model_users -= 1
+            if not _model_users:
+                _model_timer = threading.Timer(MODEL_IDLE_SECONDS, _release_models)
+                _model_timer.daemon = True
+                _model_timer.start()
+
+
+def _release_models() -> None:
+    with _model_lock:
+        # Otra canción pudo empezar justo cuando vencía el temporizador.
+        if _model_users or not _MODEL_CACHE:
+            return
+        _MODEL_CACHE.clear()
+        gc.collect()
+        _empty_gpu_cache()
+    print("Modelo Whisper liberado de memoria por inactividad.")
+
+
+def _empty_gpu_cache() -> None:
+    """Devuelve al sistema la memoria de GPU que torch guarda para reutilizar."""
+    torch = sys.modules.get("torch")
+    if torch is not None and torch.backends.mps.is_available():
+        torch.mps.empty_cache()
+
+
 def _transcribe(
     audio_path: str,
     language: str,
@@ -250,7 +299,6 @@ def _transcribe(
     vad="auditok",
     initial_prompt: str = None,
 ):
-    model = _get_model(model_name)
     print(f"Transcribiendo {audio_path} para obtener tiempos reales...")
     audio = _whisper().load_audio(audio_path)
     duration = len(audio) / WHISPER_SAMPLE_RATE
@@ -279,8 +327,9 @@ def _transcribe(
     # Un colchón de silencio al inicio lo evita; los tiempos se devuelven
     # luego al reloj original.
     padded = np.concatenate([np.zeros(int(LEADING_PAD_SECONDS * WHISPER_SAMPLE_RATE), dtype=audio.dtype), audio])
-    result = _whisper().transcribe(model, padded, language=transcription_language, **kwargs)
-    _recover_uncovered_tail(model, padded, result, transcription_language, kwargs)
+    with _borrow_model(model_name) as model:
+        result = _whisper().transcribe(model, padded, language=transcription_language, **kwargs)
+        _recover_uncovered_tail(model, padded, result, transcription_language, kwargs)
     _shift_result_times(result, -LEADING_PAD_SECONDS)
     return result, duration
 
