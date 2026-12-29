@@ -279,5 +279,54 @@ class TailRecoveryTests(unittest.TestCase):
         self.assertEqual(len(result["segments"]), 1)
 
 
+class LineGuideTests(unittest.TestCase):
+    """El .lrc del catálogo corrige versos que Whisper situó en otro momento."""
+
+    TOKENS = ["hola", "que", "tal", "va"] * 8
+    SIZES = [4] * 8
+
+    def _case(self, late=(), clock=0.0):
+        guides = [(line * 4.0, line * 4.0 + 4.0) for line in range(8)]
+        times, confidences = [], []
+        for line in range(8):
+            base = line * 4.0 + clock + (3.0 if line in late else 0.0)
+            times += [(base + k * 0.5, base + k * 0.5 + 0.4) for k in range(4)]
+            confidences += [0.01 if line in late else 0.9] * 4
+        return times, [True] * 32, confidences, guides
+
+    def _apply(self, times, flags, confidences, guides):
+        return lyrics_sync._apply_line_guides(
+            times, flags, confidences, self.TOKENS, self.SIZES, guides, 60.0)
+
+    def test_recoloca_solo_los_versos_atrasados(self):
+        times, flags, confidences, guides = self._case(late=(1, 2))
+        healthy = times[12:]
+        self.assertEqual(self._apply(times, flags, confidences, guides), 2)
+        self.assertAlmostEqual(times[4][0], 4.0)
+        self.assertAlmostEqual(times[8][0], 8.0)
+        self.assertEqual(times[12:], healthy)
+        self.assertTrue(all(a[1] <= b[0] + 1e-9 for a, b in zip(times, times[1:])))
+
+    def test_respeta_un_desfase_constante_del_catalogo(self):
+        times, flags, confidences, guides = self._case(late=(3,), clock=1.0)
+        self.assertEqual(self._apply(times, flags, confidences, guides), 1)
+        self.assertAlmostEqual(times[12][0], 13.0)
+
+    def test_ignora_un_lrc_de_otra_grabacion(self):
+        times, flags, confidences, guides = self._case()
+        guides = [(start * 1.6, end * 1.6) for start, end in guides]
+        before = list(times)
+        self.assertEqual(self._apply(times, flags, confidences, guides), 0)
+        self.assertEqual(times, before)
+
+    def test_ancla_el_inicio_no_reconocido_sin_tocar_el_resto(self):
+        times, flags, confidences, guides = self._case()
+        times[8], flags[8], confidences[8] = None, False, None
+        rest = times[9:12]
+        self._apply(times, flags, confidences, guides)
+        self.assertAlmostEqual(times[8][0], 8.0)
+        self.assertEqual(times[9:12], rest)
+
+
 if __name__ == "__main__":
     unittest.main()

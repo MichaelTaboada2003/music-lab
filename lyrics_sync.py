@@ -707,6 +707,129 @@ def _drop_unreliable_anchors(times, matched_flags, confidences, source_segments=
             confidences[index] = None
 
 
+# Tiempos por verso del catálogo (``.lrc``) como control de Whisper.
+LRC_LINE_TOLERANCE = 0.5       # segundos: desvío normal entre catálogo y Whisper
+LRC_MIN_CHECKED_LINES = 5      # versos comparables para poder juzgar el .lrc
+LRC_MIN_AGREEMENT = 0.6        # parte de ellos que debe coincidir para fiarse
+LRC_MIN_SHIFT = 0.3            # desfase constante a partir del cual se corrige
+LRC_KEEP_CONFIDENCE = 0.3      # en un verso descolocado, solo valen anclas claras
+
+
+def _load_line_guides(lyrics_path, stanzas_raw: list) -> list:
+    """``(inicio, fin)`` de cada verso según el .lrc vecino, o None sin dato."""
+    lines = [line for stanza in stanzas_raw for line in stanza]
+    lrc_path = Path(lyrics_path).with_name(Path(lyrics_path).stem + ".lrc")
+    if not lrc_path.is_file():
+        return [None] * len(lines)
+    from lyrics_catalog import parse_lrc
+
+    try:
+        entries = parse_lrc(lrc_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError):
+        return [None] * len(lines)
+
+    def key(text):
+        return " ".join(filter(None, map(normalize_word, text.split())))
+
+    # Una entrada vacía no es un verso, pero sí marca dónde acaba el anterior.
+    timed = [
+        (key(text), start, entries[index + 1][0] if index + 1 < len(entries) else None)
+        for index, (start, text) in enumerate(entries) if key(text)
+    ]
+    guides = [None] * len(lines)
+    matcher = difflib.SequenceMatcher(
+        a=[key(line) for line in lines], b=[item[0] for item in timed], autojunk=False)
+    for block in matcher.get_matching_blocks():
+        for step in range(block.size):
+            guides[block.a + step] = timed[block.b + step][1:]
+    return guides
+
+
+def _apply_line_guides(times, matched_flags, confidences, tokens, line_sizes, guides, total_duration) -> int:
+    """Recoloca los versos que Whisper situó lejos de donde dice el catálogo.
+
+    A veces la atención de Whisper se descoloca durante una ventana entera:
+    reconoce el texto, pero lo sitúa varios segundos tarde, y como las palabras
+    coinciden la calidad sale "buena". El .lrc solo se usa si la mayoría de los
+    versos fiables concuerda con él (salvo un desfase constante); si no, describe
+    otra grabación y se ignora. Devuelve cuántos versos se recolocaron."""
+    spans, first = [], 0
+    for size in line_sizes:
+        spans.append((first, first + size))
+        first += size
+
+    deltas = [
+        times[begin][0] - guide[0]
+        for (begin, stop), guide in zip(spans, guides)
+        if guide and stop > begin and times[begin] is not None
+        and (confidences[begin] or 0.0) >= LRC_KEEP_CONFIDENCE
+    ]
+    if len(deltas) < LRC_MIN_CHECKED_LINES:
+        return 0
+    offset = float(np.median(deltas))
+    agreeing = sum(abs(delta - offset) <= LRC_LINE_TOLERANCE for delta in deltas)
+    if agreeing / len(deltas) < LRC_MIN_AGREEMENT:
+        return 0
+
+    # Un desfase pequeño es el retardo propio de Whisper, no otro reloj: ahí el
+    # catálogo cae más cerca de la entrada real de la voz.
+    shift = offset if abs(offset) > LRC_MIN_SHIFT else 0.0
+
+    moved = 0
+    for (begin, stop), guide in zip(spans, guides):
+        if not guide or stop <= begin:
+            continue
+        line_start = max(0.0, guide[0] + shift)
+        line_end = min(total_duration, guide[1] + shift) if guide[1] is not None else total_duration
+        if line_end <= line_start:
+            continue
+
+        def misplaced(index):
+            start = times[index][0]
+            if index == begin:
+                return abs(start - line_start) > LRC_LINE_TOLERANCE
+            return not line_start - LRC_LINE_TOLERANCE <= start <= line_end + LRC_LINE_TOLERANCE
+
+        anchors = [index for index in range(begin, stop) if times[index] is not None]
+        wrong = [index for index in anchors if misplaced(index)]
+        if times[begin] is not None and not wrong:
+            continue
+        if wrong:
+            sound = [index for index in anchors if index not in wrong]
+            if begin in wrong or times[begin] is None:
+                sound = [
+                    index for index in sound
+                    if (confidences[index] or 0.0) >= LRC_KEEP_CONFIDENCE
+                    and line_start < times[index][0] < line_end
+                ]
+                # Un par de aciertos sueltos en un verso descolocado son casualidad.
+                if len(sound) * 2 < stop - begin:
+                    sound = []
+            for index in set(anchors) - set(sound):
+                times[index] = None
+                matched_flags[index] = False
+                confidences[index] = None
+
+        if times[begin] is None:
+            # El inicio del verso pasa a ser el ancla; el resto se reparte.
+            following, position = next(
+                ((times[i][0], i) for i in range(begin + 1, stop) if times[i] is not None), (line_end, stop))
+            start = max(0.0, min(line_start, following - MIN_WORD_DURATION * (position - begin)))
+            room = max(MIN_WORD_DURATION, (following - start) / (position - begin))
+            times[begin] = (start, start + min(ESTIMATED_MISSING_WORD_DURATION, room))
+            matched_flags[begin] = True
+            # La última palabra del verso anterior cede ante el inicio de este.
+            if begin and times[begin - 1] is not None:
+                previous_start, previous_end = times[begin - 1]
+                if previous_start + MIN_WORD_DURATION <= start < previous_end:
+                    times[begin - 1] = (previous_start, start)
+        # Se rellena dentro del propio verso: el relleno global pegaría las
+        # palabras sueltas al verso siguiente, aunque haya un instrumental.
+        times[begin:stop] = _fill_missing_times(times[begin:stop], line_end, tokens[begin:stop])
+        moved += 1
+    return moved
+
+
 def _word_weight(text: str) -> float:
     """Aproxima duración hablada sin depender de ajustar milisegundos a mano."""
     normalized = normalize_word(text)
@@ -980,6 +1103,13 @@ def align_lyrics_to_audio(
         matched_confidences,
         matched_segments,
     )
+    line_sizes = [len(_line_words(line)) for stanza in stanzas_raw for line in stanza]
+    moved_lines = _apply_line_guides(
+        lyric_word_times, matched_flags, matched_confidences, lyrics_tokens,
+        line_sizes, _load_line_guides(lyrics_path, stanzas_raw), duration,
+    )
+    if moved_lines:
+        print(f"Versos recolocados con los tiempos del catálogo: {moved_lines}")
 
     # Resolver todas las omisiones en una sola pasada global. Rellenar primero
     # por línea hacía que una ancla errónea invadiera la siguiente estrofa y
