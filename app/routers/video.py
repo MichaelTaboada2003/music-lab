@@ -14,6 +14,7 @@ import io
 import json
 import subprocess
 import sys
+from functools import lru_cache
 from pathlib import Path
 from typing import Literal, Optional
 
@@ -245,11 +246,24 @@ def _audio_clock(song: Path) -> tuple[float, Optional[float]]:
     return 0.0, media_probe.duration(song)
 
 
+@lru_cache(maxsize=2)
+def _player_scene(title, artist, cover_path, cover_stamp, audio_volume, audio_path):
+    """Escena del Reproductor lista para pedirle cuadros (la portada va fechada
+    para que un cambio de carátula la rehaga)."""
+    del cover_stamp
+    return tiktok_generator.build_karaoke_scene(
+        None, title=title, artist=artist, video_size=tiktok_generator.PLAYER_VIDEO_SIZE,
+        layout_style="player", cover_path=cover_path, audio_volume=audio_volume,
+        audio_path=audio_path,
+    )
+
+
 @router.get("/api/video/{stem}/frame")
 def api_video_frame(
     stem: str,
     t: float = Query(0.0, ge=0.0),
-    layout_style: Literal["terminal", "color"] = "color",
+    layout_style: Literal["player", "terminal", "color"] = "color",
+    audio_volume: float = Query(1.0, ge=0.0, le=1.0),
     theme: Literal["terminal", "midnight", "sunset", "cloud"] = "terminal",
     font_family: Literal["mono", "modern", "editorial"] = "modern",
     font_size: Literal["compact", "balanced", "large"] = "balanced",
@@ -277,7 +291,14 @@ def api_video_frame(
         font_family=font_family, font_size=font_size, lyric_style=lyric_style,
         lyric_flow=lyric_flow, fragment_start=start, fragment_end=end, as_image=True,
     )
-    if layout_style == "color":
+    if layout_style == "player":
+        scene = _player_scene(titulo or stem, artista, str(cover) if cover else None,
+                              cover.stat().st_mtime_ns if cover else 0, audio_volume, str(song))
+        frame = scene.frame(
+            stanzas, t, duration=clock_total, clock_offset=clock_offset,
+            lyric_flow=lyric_flow, fragment_start=start, fragment_end=end,
+        )
+    elif layout_style == "color":
         frame = lyric_styles.render_color_frame(
             stanzas, t,
             bg=tiktok_generator.parse_hex_color(bg_color),
@@ -287,7 +308,7 @@ def api_video_frame(
         frame = lyric_styles.render_terminal_frame(
             stanzas, t, theme=tiktok_generator._theme_for(theme), **common,
         )
-    # 1080 → 540 es una reducción exacta a la mitad: reduce() es mucho más
+    # La mitad exacta (1080 → 540, 1920 → 960) usa reduce(): es mucho más
     # rápido que un remuestreo general y se ve igual de nítido.
     if width == frame.width // 2:
         image = frame.reduce(2)

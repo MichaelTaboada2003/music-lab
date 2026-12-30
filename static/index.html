@@ -765,44 +765,8 @@
             <!-- Replica el look de la exportación final y permanece visible al ajustar el fragmento. -->
             <div class="term-stage" id="fragPreviewStage" hidden>
               <button class="term-close" id="fragPreviewClose" title="Cerrar">×</button>
-              <!-- Color y Terminal: frame renderizado por el mismo código que exporta el video -->
+              <!-- Frame renderizado por el mismo código que exporta el video -->
               <img class="term-frame" id="fragPreviewFrame" alt="Vista previa del video" hidden />
-              <!-- Componentes 1:1 del reproductor (solo visibles en Formato Reproductor) -->
-              <div class="player-preview-body">
-                <div class="player-preview-card">
-                  <div class="player-preview-artwork">
-                    <div class="player-preview-artwork-fallback" id="playerPreviewArtworkFallback">ML</div>
-                    <img id="playerPreviewArtworkImage" alt="Carátula" hidden />
-                  </div>
-                  <div class="player-preview-meta">
-                    <div class="player-preview-kicker">
-                      <span>AHORA SUENA</span>
-                      <span class="player-preview-status"><span class="player-preview-kicker-dot"></span>REPRODUCIENDO</span>
-                    </div>
-                    <div class="player-preview-title" id="playerPreviewTitle">Sin canción</div>
-                    <div class="player-preview-artist" id="playerPreviewArtist"></div>
-                    <div class="player-preview-progress">
-                      <span id="playerPreviewCurrentTime">0:00</span>
-                      <div class="player-preview-bar"><div class="player-preview-fill" id="playerPreviewFill"></div></div>
-                      <span id="playerPreviewDuration">0:00</span>
-                    </div>
-                    <div class="player-preview-controls">
-                      <span class="player-preview-btn" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M7 6v12M18 6l-6 6 6 6"/></svg></span>
-                      <span class="player-preview-btn play-active" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 7v10M15 7v10"/></svg></span>
-                      <span class="player-preview-btn" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 6l6 6-6 6M17 5v13"/></svg></span>
-                    </div>
-                    <div class="player-preview-volume" aria-hidden="true">
-                      <svg viewBox="0 0 24 24"><path d="M15 8a5 5 0 0 1 0 8M6 15H4a1 1 0 0 1-1-1v-4a1 1 0 0 1 1-1h2l3.5-4.5A.8.8 0 0 1 11 5v14a.8.8 0 0 1-1.5.5L6 15"/></svg>
-                      <span><b></b><i></i></span>
-                    </div>
-                  </div>
-                </div>
-                <div class="player-preview-lyrics-card">
-                  <div class="player-preview-lyrics-viewport">
-                    <div class="player-preview-lyrics" id="playerPreviewLyrics"></div>
-                  </div>
-                </div>
-              </div>
             </div>
           </aside>
         </div>

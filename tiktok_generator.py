@@ -4,7 +4,8 @@ tiktok_generator.py
 Genera tres formatos de video independientes:
 
 - Reproductor 16:9: replica el reproductor principal con carátula, metadatos,
-  progreso, controles y letras sincronizadas desplazándose a su lado.
+  progreso, controles y letras sincronizadas desplazándose a su lado
+  (se dibuja en player_video.py).
 - Terminal 9:16: conserva la estética NovaLyrics orientada a TikTok/Reels.
 - Color 9:16: fondo liso de un color y solo la letra, ambos a elección.
 
@@ -22,12 +23,13 @@ from functools import lru_cache
 from pathlib import Path
 
 from moviepy import VideoClip, AudioFileClip
-from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
+from PIL import Image, ImageDraw, ImageFont
 import numpy as np
 
 from lyrics_sync import align_lyrics_to_audio
 from audio_downloader import resolve_audio_source
 import lyric_styles
+from player_video import PlayerScene, motion_for
 
 # MoviePy usa proglog para reportar el progreso del render. Con un logger
 # a medida traducimos el índice de frames a un porcentaje que enviamos al
@@ -61,9 +63,6 @@ VIDEO_SIZE = (1080, 1920)
 PLAYER_VIDEO_SIZE = (1920, 1080)
 TERMINAL_EXPORT_FPS = 30
 PLAYER_EXPORT_FPS = 60
-PLAYER_PAGE_LINE_CAPACITY = 8
-PLAYER_SINGLE_LINE_Y = 500
-PLAYER_SINGLE_LINE_WIDTH = 840
 
 # TikTok reserva una parte importante del lateral derecho y de la zona inferior
 # para avatar, acciones y caption. La zona exacta cambia por dispositivo y por
@@ -447,237 +446,6 @@ def _wrap_header_title(draw, title, font, max_width, prompt_width):
     return [lines[0], _truncate_text(draw, second, font, max_width)]
 
 
-def _crop_rounded_cover(img_path, size=(520, 520), radius=28):
-    try:
-        raw = Image.open(img_path).convert("RGBA")
-        raw = ImageOps.fit(raw, size, method=Image.Resampling.LANCZOS)
-        mask = Image.new("L", size, 0)
-        draw = ImageDraw.Draw(mask)
-        draw.rounded_rectangle((0, 0, size[0], size[1]), radius=radius, fill=255)
-        raw.putalpha(mask)
-        return raw
-    except Exception:
-        return None
-
-
-def _build_player_background(video_size, cover_path):
-    """Replica el ambiente del reproductor usando la carátula como escena."""
-    width, height = video_size
-    try:
-        cover = Image.open(cover_path).convert("RGB")
-        background = ImageOps.fit(
-            cover, (width, height), method=Image.Resampling.LANCZOS
-        ).filter(ImageFilter.GaussianBlur(radius=72))
-        background = Image.blend(
-            background,
-            Image.new("RGB", (width, height), (7, 8, 10)),
-            0.68,
-        )
-    except Exception:
-        background = _vertical_gradient(
-            video_size, (18, 20, 24), (5, 6, 9)
-        )
-
-    # La página combina la carátula difuminada con un velo oscuro. Este brillo
-    # verde discreto conserva la identidad del reproductor sin competir con la
-    # letra activa.
-    light = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-    light_draw = ImageDraw.Draw(light)
-    light_draw.ellipse(
-        (-260, -180, 1040, 1160),
-        fill=(30, 215, 96, 28),
-    )
-    light = light.filter(ImageFilter.GaussianBlur(radius=120))
-    return Image.alpha_composite(background.convert("RGBA"), light).convert("RGB")
-
-
-@lru_cache(maxsize=1)
-def _player_fonts():
-    """Tipografía fija del reproductor; no hereda controles de la terminal.
-    El diccionario es de solo lectura para todos sus consumidores, así que se
-    construye una única vez."""
-    family = FONT_FAMILIES["modern"]
-    return {
-        "meta": _load_font(family["bold"], 20),
-        "title": _load_font(family["bold"], 46),
-        "artist": _load_font(family["normal"], 27),
-        "time": _load_font(family["normal"], 20),
-        "lyric": _load_font(family["bold"], 54),
-        "lyric_dim": _load_font(family["bold"], 48),
-    }
-
-
-def _format_clock(seconds):
-    seconds = max(0, int(seconds or 0))
-    return f"{seconds // 60}:{seconds % 60:02d}"
-
-
-def _draw_player_controls(draw, center_x, center_y):
-    """Controles SVG-equivalentes del reproductor principal."""
-    dim = (170, 174, 184)
-    accent = (30, 215, 96)
-    # Botón anterior.
-    x = center_x - 130
-    draw.line((x - 14, center_y - 16, x - 14, center_y + 16), fill=dim, width=5)
-    draw.line((x + 14, center_y - 18, x - 5, center_y, x + 14, center_y + 18), fill=dim, width=5, joint="curve")
-    # Reproducción activa.
-    r = 54
-    draw.ellipse((center_x - r, center_y - r, center_x + r, center_y + r), fill=accent)
-    draw.rounded_rectangle((center_x - 13, center_y - 20, center_x - 4, center_y + 20), radius=4, fill=(2, 12, 7))
-    draw.rounded_rectangle((center_x + 4, center_y - 20, center_x + 13, center_y + 20), radius=4, fill=(2, 12, 7))
-    # Botón siguiente.
-    x = center_x + 130
-    draw.line((x + 14, center_y - 16, x + 14, center_y + 16), fill=dim, width=5)
-    draw.line((x - 14, center_y - 18, x + 5, center_y, x - 14, center_y + 18), fill=dim, width=5, joint="curve")
-
-
-def _draw_player_volume_icon(draw, center_x, center_y, volume_ratio):
-    """Dibuja un icono de volumen limpio y consistente con el reproductor web."""
-    color = (174, 177, 187)
-    ratio = max(0.0, min(1.0, float(volume_ratio)))
-
-    # Parlante de contorno: se lee mejor a tamaño pequeño que el polígono
-    # relleno anterior y replica el lenguaje visual de los controles SVG.
-    speaker = [
-        (center_x - 25, center_y - 7),
-        (center_x - 17, center_y - 7),
-        (center_x - 7, center_y - 17),
-        (center_x - 7, center_y + 17),
-        (center_x - 17, center_y + 7),
-        (center_x - 25, center_y + 7),
-        (center_x - 25, center_y - 7),
-    ]
-    draw.line(speaker, fill=color, width=4, joint="curve")
-
-    if ratio <= 0.01:
-        # Estado silenciado inequívoco.
-        draw.line(
-            (center_x + 3, center_y - 8, center_x + 19, center_y + 8),
-            fill=color,
-            width=4,
-        )
-        draw.line(
-            (center_x + 19, center_y - 8, center_x + 3, center_y + 8),
-            fill=color,
-            width=4,
-        )
-        return
-
-    wave_origin = center_x - 7
-    draw.arc(
-        (wave_origin - 10, center_y - 13, wave_origin + 16, center_y + 13),
-        start=-52,
-        end=52,
-        fill=color,
-        width=4,
-    )
-    if ratio >= 0.5:
-        draw.arc(
-            (wave_origin - 17, center_y - 22, wave_origin + 27, center_y + 22),
-            start=-52,
-            end=52,
-            fill=color,
-            width=4,
-        )
-
-
-def build_player_scene(fonts, title=None, artist=None, video_size=PLAYER_VIDEO_SIZE,
-                       theme_name="terminal", cover_path=None, audio_volume=1.0):
-    del fonts, theme_name
-    width, height = video_size
-    fonts = _player_fonts()
-    base = _build_player_background(video_size, cover_path)
-    draw = ImageDraw.Draw(base)
-
-    # Misma relación de columnas del reproductor principal: tarjeta de control
-    # a la izquierda y escenario de karaoke a su lado.
-    p_left, p_top, p_right, p_bottom = 40, 28, 690, height - 28
-    card_w = p_right - p_left
-    card_h = p_bottom - p_top
-    card_overlay = Image.new("RGBA", (card_w, card_h), (0, 0, 0, 0))
-    c_draw = ImageDraw.Draw(card_overlay)
-    c_draw.rounded_rectangle(
-        (0, 0, card_w - 1, card_h - 1),
-        radius=42,
-        fill=(10, 12, 15, 218),
-        outline=(255, 255, 255, 30),
-        width=2,
-    )
-    base.paste(card_overlay, (p_left, p_top), card_overlay)
-
-    # Carátula: ocupa exactamente el ancho útil de la tarjeta.
-    cover_size = 574
-    cover_x = p_left + 38
-    cover_y = p_top + 32
-    cover_img = _crop_rounded_cover(
-        cover_path, size=(cover_size, cover_size), radius=34
-    ) if cover_path else None
-    if cover_img:
-        base.paste(cover_img, (cover_x, cover_y), cover_img)
-    else:
-        fallback_mask = Image.new("RGBA", (cover_size, cover_size), (24, 30, 38, 240))
-        f_draw = ImageDraw.Draw(fallback_mask)
-        f_draw.rounded_rectangle((0, 0, cover_size, cover_size), radius=34, fill=(24, 30, 38, 240), outline=(60, 75, 90), width=2)
-        initials = "".join([w[0] for w in (title or "ML").split()[:2]]).upper()
-        f_font = fonts["title"]
-        f_w = _text_width(f_draw, initials, f_font)
-        f_draw.text(((cover_size - f_w) / 2, (cover_size - f_font.size) / 2), initials, font=f_font, fill=(180, 200, 220))
-        base.paste(fallback_mask, (cover_x, cover_y), fallback_mask)
-
-    # Cabecera de estado idéntica a la tarjeta principal.
-    txt_y = cover_y + cover_size + 36
-    font_meta = fonts["meta"]
-    draw.text((p_left + 38, txt_y), "AHORA SUENA", font=font_meta, fill=(142, 145, 155))
-    status = "REPRODUCIENDO"
-    status_w = _text_width(draw, status, font_meta)
-    status_x = p_right - 38 - status_w
-    draw.ellipse((status_x - 24, txt_y + 7, status_x - 12, txt_y + 19), fill=(30, 215, 96))
-    draw.text((status_x, txt_y), status, font=font_meta, fill=(170, 173, 183))
-
-    # Título y artista.
-    font_title = fonts["title"]
-    font_artist = fonts["artist"]
-    txt_y += 42
-    t_text = _truncate_text(draw, title or "Sin título", font_title, card_w - 76)
-    draw.text((p_left + 38, txt_y), t_text, font=font_title, fill=(248, 249, 251))
-    txt_y += 58
-    a_text = _truncate_text(draw, artist or "", font_artist, card_w - 76)
-    draw.text((p_left + 38, txt_y), a_text, font=font_artist, fill=(162, 164, 174))
-
-    # Rieles; el progreso y los tiempos se dibujan por frame.
-    prog_y = p_top + 814
-    prog_left, prog_right = p_left + 130, p_right - 92
-    draw.rounded_rectangle((prog_left, prog_y, prog_right, prog_y + 8), radius=4, fill=(62, 60, 63))
-    _draw_player_controls(draw, p_left + card_w // 2, p_top + 906)
-
-    # El riel y el icono reflejan el volumen real configurado para esta exportación.
-    vol_y = p_top + 996
-    vol_left, vol_right = p_left + 92, p_right - 38
-    volume_ratio = max(0.0, min(1.0, float(audio_volume)))
-    _draw_player_volume_icon(draw, p_left + 55, vol_y, volume_ratio)
-    draw.rounded_rectangle((vol_left, vol_y - 3, vol_right, vol_y + 5), radius=4, fill=(80, 78, 84))
-    knob_x = vol_left + int((vol_right - vol_left) * volume_ratio)
-    if knob_x > vol_left:
-        draw.rounded_rectangle((vol_left, vol_y - 3, knob_x, vol_y + 5), radius=4, fill=(165, 167, 178))
-    draw.ellipse((knob_x - 12, vol_y - 13, knob_x + 12, vol_y + 11), fill=(248, 248, 250))
-
-    # Las dos tarjetas comparten exactamente la misma altura.
-    l_left, l_top, l_right, l_bottom = 760, p_top, width - 40, p_bottom
-    lyrics_w, lyrics_h = l_right - l_left, l_bottom - l_top
-    lyrics_overlay = Image.new("RGBA", (lyrics_w, lyrics_h), (0, 0, 0, 0))
-    l_draw = ImageDraw.Draw(lyrics_overlay)
-    l_draw.rounded_rectangle(
-        (0, 0, lyrics_w - 1, lyrics_h - 1),
-        radius=34,
-        fill=(12, 14, 18, 232),
-        outline=(255, 255, 255, 28),
-        width=2,
-    )
-    base.paste(lyrics_overlay, (l_left, l_top), lyrics_overlay)
-
-    return base
-
-
 def parse_hex_color(value, name="color"):
     """Convierte '#RRGGBB' (o 'RRGGBB') a tupla RGB con un error claro."""
     text = str(value or "").strip().lstrip("#")
@@ -691,12 +459,15 @@ def parse_hex_color(value, name="color"):
 
 def build_karaoke_scene(fonts, title=None, artist=None, video_size=VIDEO_SIZE,
                         layout_style="player", lyric_style="karaoke", theme_name="terminal",
-                        cover_path=None, audio_volume=1.0):
-    """Construye la escena base según el layout seleccionado ('player' o 'terminal')."""
+                        cover_path=None, audio_volume=1.0, audio_path=None):
+    """Construye la escena base según el layout seleccionado ('player' o 'terminal').
+
+    La del reproductor no es una imagen sino un `PlayerScene`: sus luces se
+    mueven con la música, así que el fondo cambia en cada cuadro."""
     if layout_style == "player":
-        return build_player_scene(fonts, title=title, artist=artist, video_size=video_size,
-                                  theme_name=theme_name, cover_path=cover_path,
-                                  audio_volume=audio_volume)
+        return PlayerScene(title=title, artist=artist, cover_path=cover_path,
+                           audio_volume=audio_volume, video_size=video_size,
+                           motion=motion_for(audio_path))
 
     theme = _theme_for(theme_name)
     base = _build_theme_background(video_size, theme)
@@ -891,27 +662,6 @@ def _lines_for_fragment(stanzas, fragment_start=None, fragment_end=None):
     ]
 
 
-def _player_page_for_time(stanzas, current_time, fragment_start=None,
-                          fragment_end=None, page_size=PLAYER_PAGE_LINE_CAPACITY):
-    """Llena una página hacia abajo y crea otra solo al agotar el espacio."""
-    lines = _lines_for_fragment(stanzas, fragment_start, fragment_end)
-    if not lines:
-        return [], 0, 0
-    active_index = 0
-    for index, line in enumerate(lines):
-        if float(line.get("start", 0) or 0) <= current_time:
-            active_index = index
-        else:
-            break
-    page_index = active_index // page_size
-    page_start = page_index * page_size
-    return (
-        lines[page_start:page_start + page_size],
-        active_index - page_start,
-        page_index,
-    )
-
-
 def _active_line_for_time(stanzas, current_time, fragment_start=None,
                           fragment_end=None):
     """Obtiene el renglón activo para el modo de una línea por pantalla."""
@@ -925,326 +675,6 @@ def _active_line_for_time(stanzas, current_time, fragment_start=None,
         else:
             break
     return active
-
-
-@lru_cache(maxsize=4096)
-def _player_line_font(text, max_width, active, single_line):
-    family = FONT_FAMILIES["modern"]
-    if single_line and active:
-        # El verso aislado es el foco completo del panel. La escalera mantiene
-        # legibilidad para frases largas sin desperdiciar espacio en frases cortas.
-        sizes = (104, 98, 92, 86, 80, 74, 68, 62)
-    else:
-        sizes = (54, 50, 46, 42, 38) if active else (48, 44, 40, 36, 34)
-    for size in sizes:
-        font = _load_font(family["bold"], size)
-        if _measure_text_width(text, font) <= max_width:
-            return font
-    return _load_font(family["bold"], sizes[-1])
-
-
-def _fit_player_line_font(draw, text, max_width, active=False, single_line=False):
-    return _player_line_font(text, max_width, active, single_line)
-
-
-def _fit_player_single_line_layout(draw, line, max_width, max_rows=3):
-    """Compone un verso del Player en hasta tres filas grandes y centradas."""
-    family = FONT_FAMILIES["modern"]
-    sizes = (120, 114, 108, 102, 96, 90, 84, 78, 72, 66, 60)
-    last_layout = None
-    for size in sizes:
-        font = _load_font(family["bold"], size)
-        wrapped_lines, space_w = _wrap_line_to_rows(
-            draw, line, font, max_width, max_rows=max_rows
-        )
-        last_layout = (font, wrapped_lines, space_w)
-        if len(wrapped_lines) <= max_rows:
-            return last_layout
-    return last_layout
-
-
-# El desenfoque gaussiano de las líneas inactivas es el coste dominante del
-# render: se repite en cada frame sobre un lienzo de 1080x100. La capa
-# resultante depende solo de (texto, ancho, color, radio) —la posición se
-# aplica al pegarla—, así que se memoriza tal cual. No se reescala ningún
-# alfa: el frame sale idéntico bit a bit al del cálculo por frame.
-@lru_cache(maxsize=128)
-def _dim_line_layer(text, max_width, color, blur_radius):
-    font = _player_line_font(text, max_width, False, False)
-    text_w = _measure_text_width(text, font)
-    layer_w = max_width + 80
-    layer_h = 100
-    layer = Image.new("RGBA", (layer_w, layer_h), (0, 0, 0, 0))
-    layer_draw = ImageDraw.Draw(layer)
-    layer_draw.text(((layer_w - text_w) / 2, 16), text, font=font, fill=color)
-    if blur_radius:
-        layer = layer.filter(ImageFilter.GaussianBlur(radius=blur_radius))
-    return layer
-
-
-def _draw_player_dim_line(img, text, center_x, y, max_width, color, blur_radius):
-    """Dibuja líneas pasadas/futuras con el desenfoque del karaoke real."""
-    layer = _dim_line_layer(text, max_width, tuple(color), blur_radius)
-    img.paste(layer, (round(center_x - layer.width / 2), round(y - 16)), layer)
-
-
-@lru_cache(maxsize=2048)
-def _word_fill_layer(text, font, fill, width, height):
-    layer = Image.new("RGBA", (width + 8, height), (0, 0, 0, 0))
-    layer_draw = ImageDraw.Draw(layer)
-    layer_draw.text((0, 0), text, font=font, fill=fill)
-    return layer
-
-
-def _paste_word_progress(img, x, y, text, font, base, fill, progress):
-    """Relleno horizontal por palabra equivalente a --p del karaoke CSS."""
-    draw = ImageDraw.Draw(img)
-    draw.text((x, y), text, font=font, fill=base)
-    if progress <= 0:
-        return
-    width = max(1, math.ceil(_text_width(draw, text, font)))
-    height = max(1, math.ceil(font.size * 1.5))
-    # Solo cambia el recorte con el progreso; el texto pintado es el mismo en
-    # todos los frames de la palabra, así que la capa completa se reutiliza.
-    layer = _word_fill_layer(text, font, fill, width, height)
-    clip_width = min(width + 8, max(1, round((width + 8) * min(progress, 1))))
-    clipped = layer.crop((0, 0, clip_width, height))
-    img.paste(clipped, (round(x), round(y)), clipped)
-
-
-def _draw_player_active_line(
-    img, line, current_time, center_x, y, max_width, opacity=1.0,
-    single_line=False,
-):
-    draw = ImageDraw.Draw(img)
-    text = line.get("text") or ""
-    if single_line:
-        font, wrapped_lines, space_w = _fit_player_single_line_layout(
-            draw, line, max_width
-        )
-    else:
-        font = _fit_player_line_font(draw, text, max_width, active=True)
-        words = line.get("words") or [{
-            "text": text,
-            "start": line.get("start", 0),
-            "end": line.get("end", 0),
-        }]
-        space_w = _text_width(draw, " ", font)
-        widths = [_text_width(draw, word.get("text") or "", font) for word in words]
-        wrapped_lines = [(
-            words,
-            sum(widths) + max(0, len(words) - 1) * space_w,
-        )]
-    layer_w = max_width + 80
-    line_height = round(font.size * 1.30)
-    block_height = len(wrapped_lines) * line_height
-    layer_h = max(110, block_height + 32)
-    layer = Image.new("RGBA", (layer_w, layer_h), (0, 0, 0, 0))
-    top = (layer_h - block_height) / 2 if single_line else 16
-    for row_index, (row_words, row_width) in enumerate(wrapped_lines):
-        x = (layer_w - row_width) / 2
-        row_y = top + row_index * line_height
-        for word in row_words:
-            word_w = _text_width(draw, word.get("text") or "", font)
-            start = float(word.get("start", line.get("start", 0)) or 0)
-            end = float(word.get("end", line.get("end", start)) or start)
-            if current_time >= end:
-                progress = 1
-            elif current_time <= start:
-                progress = 0
-            else:
-                progress = (current_time - start) / max(0.001, end - start)
-            _paste_word_progress(
-                layer,
-                x,
-                row_y,
-                word.get("text") or "",
-                font,
-                base=(177, 179, 187, 255),
-                fill=(30, 215, 96, 255),
-                progress=progress,
-            )
-            x += word_w + space_w
-    opacity = max(0.0, min(1.0, float(opacity)))
-    if opacity < 1.0:
-        alpha = layer.getchannel("A").point(lambda value: round(value * opacity))
-        layer.putalpha(alpha)
-    paste_y = y - layer_h / 2 if single_line else y - 16
-    img.paste(layer, (round(center_x - layer_w / 2), round(paste_y)), layer)
-
-
-def _player_transition_ease(progress):
-    """Evalúa cubic-bezier(0.22, 0.61, 0.36, 1), igual que el preview."""
-    progress = max(0.0, min(1.0, float(progress)))
-    if progress in (0.0, 1.0):
-        return progress
-
-    x1, y1, x2, y2 = 0.22, 0.61, 0.36, 1.0
-
-    def curve(t, a1, a2):
-        inv = 1.0 - t
-        return 3 * inv * inv * t * a1 + 3 * inv * t * t * a2 + t ** 3
-
-    def slope(t, a1, a2):
-        inv = 1.0 - t
-        return (
-            3 * inv * inv * a1
-            + 6 * inv * t * (a2 - a1)
-            + 3 * t * t * (1.0 - a2)
-        )
-
-    t = progress
-    for _ in range(6):
-        error = curve(t, x1, x2) - progress
-        derivative = slope(t, x1, x2)
-        if abs(error) < 1e-5 or abs(derivative) < 1e-6:
-            break
-        t = max(0.0, min(1.0, t - error / derivative))
-    return curve(t, y1, y2)
-
-
-def _player_page_rows(line_count, top=125, bottom=990, line_gap=118):
-    """Posiciona una página fija que se rellena completamente hacia abajo."""
-    last_index = min(line_count, math.floor((bottom - top) / line_gap) + 1)
-    return [
-        (index, top + index * line_gap)
-        for index in range(last_index)
-    ]
-
-
-def _draw_player_frame_content(
-    img,
-    stanzas,
-    current_time,
-    audio_duration=None,
-    fragment_start=None,
-    fragment_end=None,
-    lyric_flow="block",
-    clock_offset=0.0,
-):
-    """Contenido dinámico: progreso y letra paginada de arriba hacia abajo."""
-    draw = ImageDraw.Draw(img)
-    fonts = _player_fonts()
-
-    # Barra temporal sincronizada con la canción completa.
-    p_left, p_top, p_right = 40, 28, 690
-    prog_y = p_top + 814
-    prog_left, prog_right = p_left + 130, p_right - 92
-    duration = audio_duration or max(
-        (float(line.get("end", 0) or 0) for line in _flatten_lyric_lines(stanzas)),
-        default=max(1, current_time),
-    )
-    clock_time = current_time + (clock_offset if audio_duration else 0.0)
-    ratio = max(0, min(1, clock_time / max(0.001, duration)))
-    if ratio:
-        draw.rounded_rectangle(
-            (prog_left, prog_y, prog_left + round((prog_right - prog_left) * ratio), prog_y + 8),
-            radius=4,
-            fill=(30, 215, 96),
-        )
-    current_label = _format_clock(clock_time)
-    duration_label = _format_clock(duration)
-    label_y = prog_y - 10
-    draw.text((p_left + 38, label_y), current_label, font=fonts["time"], fill=(139, 141, 151))
-    duration_w = _text_width(draw, duration_label, fonts["time"])
-    draw.text((p_right - 38 - duration_w, label_y), duration_label, font=fonts["time"], fill=(139, 141, 151))
-
-    center_x = (760 + 1880) / 2
-    if lyric_flow == "line":
-        line = _active_line_for_time(
-            stanzas,
-            current_time,
-            fragment_start=fragment_start,
-            fragment_end=fragment_end,
-        )
-        if not line:
-            return
-        _draw_player_active_line(
-            img,
-            line,
-            current_time,
-            center_x,
-            PLAYER_SINGLE_LINE_Y,
-            max_width=PLAYER_SINGLE_LINE_WIDTH,
-            single_line=True,
-        )
-        return
-
-    # Las estrofas escogidas se adjuntan en una misma página hasta completar
-    # las ocho filas disponibles. Solo entonces se limpia y comienza arriba.
-    lines, active_index, _ = _player_page_for_time(
-        stanzas,
-        current_time,
-        fragment_start=fragment_start,
-        fragment_end=fragment_end,
-    )
-    if not lines:
-        return
-
-    max_width = 1000
-    transition_seconds = 0.42
-    active_start = float(lines[active_index].get("start", 0) or 0)
-    transition_raw = (
-        1.0
-        if active_index == 0
-        else max(0.0, min(1.0, (current_time - active_start) / transition_seconds))
-    )
-    transition_progress = _player_transition_ease(transition_raw)
-    for index, y in _player_page_rows(len(lines)):
-        line = lines[index]
-        delta = index - active_index
-        if delta == 0:
-            if transition_progress < 1.0:
-                _draw_player_dim_line(
-                    img,
-                    line.get("text") or "",
-                    center_x,
-                    y,
-                    max_width,
-                    (164, 166, 176, round(112 * (1.0 - transition_progress))),
-                    blur_radius=2.4,
-                )
-            _draw_player_active_line(
-                img,
-                line,
-                current_time,
-                center_x,
-                y,
-                max_width,
-                opacity=0.2 + 0.8 * transition_progress,
-            )
-        elif delta == -1 and transition_progress < 1.0:
-            _draw_player_dim_line(
-                img,
-                line.get("text") or "",
-                center_x,
-                y,
-                max_width,
-                (164, 166, 176, 68),
-                blur_radius=2.95,
-            )
-            _draw_player_active_line(
-                img,
-                line,
-                current_time,
-                center_x,
-                y,
-                max_width,
-                opacity=1.0 - transition_progress,
-            )
-        else:
-            distance = abs(delta)
-            alpha = max(30, (68 if delta < 0 else 112) - distance * 18)
-            color = (164, 166, 176, alpha)
-            _draw_player_dim_line(
-                img,
-                line.get("text") or "",
-                center_x,
-                y,
-                max_width,
-                color,
-                blur_radius=2.4 + distance * 0.55,
-            )
 
 
 def make_karaoke_frame(stanzas, current_time, fonts, title=None, artist=None,
@@ -1271,26 +701,20 @@ def make_karaoke_frame(stanzas, current_time, fonts, title=None, artist=None,
             stanzas, current_time, theme=_theme_for(theme_name), **common,
         )
     width, height = video_size
-    img = scene_image.copy() if scene_image is not None else build_karaoke_scene(
+    scene = scene_image if scene_image is not None else build_karaoke_scene(
         fonts, title=title, artist=artist, video_size=video_size,
         layout_style=layout_style, lyric_style=lyric_style, theme_name=theme_name,
         cover_path=cover_path, audio_volume=audio_volume,
     )
+    if layout_style == "player":
+        return np.array(scene.frame(
+            stanzas, current_time, duration=audio_duration, clock_offset=clock_offset,
+            lyric_flow=lyric_flow, fragment_start=fragment_start, fragment_end=fragment_end,
+        ))
+
+    img = scene.copy()
     draw = ImageDraw.Draw(img)
     theme = _theme_for(theme_name)
-
-    if layout_style == "player":
-        _draw_player_frame_content(
-            img,
-            stanzas,
-            current_time,
-            audio_duration=audio_duration,
-            fragment_start=fragment_start,
-            fragment_end=fragment_end,
-            lyric_flow=lyric_flow,
-            clock_offset=clock_offset,
-        )
-        return np.array(img)
 
     if lyric_flow == "line":
         active_line = _active_line_for_time(
@@ -1460,6 +884,7 @@ def create_tiktok_video(audio_source, lyrics_path, output_path, language="auto",
             fonts, title=title, artist=artist, video_size=render_size,
             layout_style=layout_style, lyric_style=lyric_style,
             theme_name=theme, cover_path=cover_path, audio_volume=audio_volume,
+            audio_path=audio_path,
         )
         if layout_style == "player" else None
     )

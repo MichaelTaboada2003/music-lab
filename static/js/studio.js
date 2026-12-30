@@ -157,7 +157,7 @@ function updatePlayerVolume() {
   }
   if (videoPlayerVolumeValue) videoPlayerVolumeValue.textContent = `${percent}%`;
   fragPreviewAudio.volume = selectedVideoLayout() === "player" ? volume : 1;
-  fragPreviewStage?.style.setProperty("--player-volume", `${percent}%`);
+  if (selectedVideoLayout() === "player") requestPreviewFrame(true);
 }
 
 function updateLayoutVisibility() {
@@ -459,32 +459,7 @@ fragPreviewBtn.addEventListener("click", async () => {
   _fragState.fragmentStart = start;
   _fragState.fragmentEnd = end;
 
-  // Rellenar metadatos en cabecera terminal y reproductor.
-  const titulo = document.getElementById("videoTitulo").value.trim() || song.title || stem;
-  const artista = document.getElementById("videoArtista").value.trim() || song.artist || "";
-
-  const playerPreviewTitle = document.getElementById("playerPreviewTitle");
-  const playerPreviewArtist = document.getElementById("playerPreviewArtist");
-  const playerPreviewArtworkImage = document.getElementById("playerPreviewArtworkImage");
-  const playerPreviewArtworkFallback = document.getElementById("playerPreviewArtworkFallback");
-
-  if (playerPreviewTitle) playerPreviewTitle.textContent = titulo;
-  if (playerPreviewArtist) playerPreviewArtist.textContent = artista;
-  if (playerPreviewArtworkFallback) playerPreviewArtworkFallback.textContent = _studioInitials(song);
-  fragPreviewStage.style.setProperty(
-    "--player-preview-cover",
-    `url("/api/canciones/${encodeURIComponent(song.stem)}/cover")`
-  );
-  if (playerPreviewArtworkImage) {
-    playerPreviewArtworkImage.hidden = true;
-    playerPreviewArtworkImage.onload = () => { playerPreviewArtworkImage.hidden = false; };
-    playerPreviewArtworkImage.onerror = () => { playerPreviewArtworkImage.hidden = true; };
-    playerPreviewArtworkImage.src = `/api/canciones/${encodeURIComponent(song.stem)}/cover`;
-  }
-
   applyPreviewLyricStyle();
-
-  _renderTerminalLyrics(stanzas);
   fragPreviewStage.hidden = false;
   if (studioPreviewEmpty) studioPreviewEmpty.hidden = true;
   _frameLastT = -1;
@@ -531,11 +506,7 @@ videoLayoutInputs.forEach((input) => {
       videoFontFamily.value = _fontByLayout[_fontLayout];
     }
     updateLayoutVisibility();
-    if (!fragPreviewStage.hidden) {
-      applyPreviewLyricStyle();
-      if (_fragState.stanzas) _renderTerminalLyrics(_fragState.stanzas);
-      _updateFragTerminal();
-    }
+    if (!fragPreviewStage.hidden) applyPreviewLyricStyle();
   });
 });
 updateLayoutVisibility();
@@ -551,8 +522,6 @@ lyricFlowInputs.forEach((input) => {
   input.addEventListener("change", () => {
     if (fragPreviewStage.hidden) return;
     applyPreviewLyricStyle();
-    if (_fragState.stanzas) _renderTerminalLyrics(_fragState.stanzas);
-    _updateFragTerminal();
   });
 });
 
@@ -585,161 +554,10 @@ updateColorControls();
 videoPlayerVolume?.addEventListener("input", updatePlayerVolume);
 updatePlayerVolume();
 
-// ---- Renderizado de previsualización (Terminal / Reproductor 1:1) ------------
+// Fragmento que se está previsualizando, en segundos del audio.
+const _fragState = { fragmentStart: 0, fragmentEnd: null };
 
-const _fragState = {
-  stanzas: null,
-  activePlayerPage: null,
-  activePlayerLine: null,
-  fragmentStart: 0,
-  fragmentEnd: null,
-};
-
-const PLAYER_PAGE_LINE_CAPACITY = 8;
-
-function _selectedPlayerLines(stanzas) {
-  const start = Number.isFinite(_fragState.fragmentStart) ? _fragState.fragmentStart : null;
-  const end = Number.isFinite(_fragState.fragmentEnd) ? _fragState.fragmentEnd : null;
-  return stanzas.flat().filter((line) => {
-    const lineStart = Number.parseFloat(line.start);
-    const lineEnd = Number.parseFloat(line.end);
-    if (start !== null && lineEnd <= start) return false;
-    if (end !== null && lineStart >= end) return false;
-    return true;
-  });
-}
-
-function _renderTerminalLyrics(stanzas) {
-  _fragState.stanzas = stanzas;
-  _fragState.activePlayerPage = null;
-  _fragState.activePlayerLine = null;
-  const playerPreviewLyrics = document.getElementById("playerPreviewLyrics");
-  if (playerPreviewLyrics) {
-    playerPreviewLyrics.innerHTML = "";
-    playerPreviewLyrics.style.transform = "translateY(0px)";
-  }
-  if (selectedVideoLayout() === "player") {
-    const selectedLines = _selectedPlayerLines(stanzas);
-    const isLineFlow = selectedLyricFlow() === "line";
-    const firstPage = isLineFlow
-      ? selectedLines.slice(0, 1)
-      : selectedLines.slice(0, PLAYER_PAGE_LINE_CAPACITY);
-    _fragState.activePlayerPage = isLineFlow ? "line:0" : 0;
-    _buildStanzaDomPlayer(firstPage);
-  }
-}
-
-function _buildStanzaDomPlayer(lines) {
-  const playerPreviewLyrics = document.getElementById("playerPreviewLyrics");
-  if (!playerPreviewLyrics) return;
-  playerPreviewLyrics.innerHTML = "";
-  playerPreviewLyrics.style.transform = "translateY(0px)";
-  lines.forEach((line) => {
-    const l = document.createElement("div");
-    l.className = "player-line";
-    l.dataset.start = line.start;
-    l.dataset.end = line.end;
-    const words = line.words && line.words.length
-      ? line.words
-      : [{ text: line.text, start: line.start, end: line.end }];
-    words.forEach((w, i) => {
-      const sp = document.createElement("span");
-      sp.className = "player-word";
-      sp.textContent = w.text;
-      sp.dataset.start = w.start;
-      sp.dataset.end = w.end;
-      sp.style.setProperty("--p", "0%");
-      l.appendChild(sp);
-      if (i < words.length - 1) l.appendChild(document.createTextNode(" "));
-    });
-    playerPreviewLyrics.appendChild(l);
-  });
-}
-
-function _setPlayerLineFill(line, t, state) {
-  line.querySelectorAll(".player-word").forEach((word) => {
-    const start = Number.parseFloat(word.dataset.start);
-    const end = Number.parseFloat(word.dataset.end);
-    let progress = state === "past" ? 1 : 0;
-    if (state === "active") {
-      const duration = Math.max(0.001, end - start);
-      progress = Math.max(0, Math.min(1, (t - start) / duration));
-    }
-    word.style.setProperty("--p", `${(progress * 100).toFixed(2)}%`);
-  });
-}
-
-function _updatePlayerPreview(t, stanzas) {
-  const playerPreviewLyrics = document.getElementById("playerPreviewLyrics");
-  if (!playerPreviewLyrics) return;
-
-  const selectedLines = _selectedPlayerLines(stanzas);
-  if (!selectedLines.length) return;
-  let selectedActiveIndex = 0;
-  selectedLines.forEach((line, index) => {
-    if (Number.parseFloat(line.start) <= t) selectedActiveIndex = index;
-  });
-  const isLineFlow = selectedLyricFlow() === "line";
-  const activePage = isLineFlow
-    ? `line:${selectedActiveIndex}`
-    : Math.floor(selectedActiveIndex / PLAYER_PAGE_LINE_CAPACITY);
-
-  if (activePage !== _fragState.activePlayerPage) {
-    _fragState.activePlayerPage = activePage;
-    _fragState.activePlayerLine = null;
-    if (isLineFlow) {
-      _buildStanzaDomPlayer([selectedLines[selectedActiveIndex]]);
-    } else {
-      const pageStart = activePage * PLAYER_PAGE_LINE_CAPACITY;
-      _buildStanzaDomPlayer(
-        selectedLines.slice(pageStart, pageStart + PLAYER_PAGE_LINE_CAPACITY)
-      );
-    }
-  }
-
-  const lines = [...playerPreviewLyrics.querySelectorAll(".player-line")];
-  if (!lines.length) return;
-
-  let activeIndex = 0;
-  lines.forEach((line, index) => {
-    if (Number.parseFloat(line.dataset.start) <= t) activeIndex = index;
-  });
-
-  lines.forEach((line, index) => {
-    const state = index < activeIndex ? "past" : index === activeIndex ? "active" : "future";
-    line.classList.toggle("past", state === "past");
-    line.classList.toggle("active", state === "active");
-    line.classList.toggle("future", state === "future");
-    _setPlayerLineFill(line, t, state);
-  });
-
-  const activeLine = lines[activeIndex];
-  if (activeLine !== _fragState.activePlayerLine) {
-    _fragState.activePlayerLine = activeLine;
-    // La página permanece fija mientras se rellena hacia abajo. Al llegar a
-    // la novena línea se reconstruye desde arriba con la página siguiente.
-    playerPreviewLyrics.style.transform = "translateY(0px)";
-  }
-
-  const lyricEnd = stanzas.flat().reduce(
-    (maxEnd, line) => Math.max(maxEnd, Number.parseFloat(line.end) || 0),
-    0
-  );
-  const duration = Number.isFinite(fragPreviewAudio.duration)
-    ? fragPreviewAudio.duration
-    : lyricEnd;
-  const currentLabel = document.getElementById("playerPreviewCurrentTime");
-  const durationLabel = document.getElementById("playerPreviewDuration");
-  const progressFill = document.getElementById("playerPreviewFill");
-  if (currentLabel) currentLabel.textContent = formatSeconds(Math.max(0, t));
-  if (durationLabel) durationLabel.textContent = formatSeconds(Math.max(0, duration));
-  if (progressFill) {
-    const progress = duration > 0 ? Math.max(0, Math.min(1, t / duration)) : 0;
-    progressFill.style.width = `${(progress * 100).toFixed(2)}%`;
-  }
-}
-
-// ---- Previsualización de Color y Terminal: frames reales del renderizador ----
+// ---- Previsualización: frames reales del renderizador -----------------------
 // El servidor usa el mismo código que la exportación, así que la vista previa
 // es idéntica al video. Se pide un frame a la vez para no saturar el render.
 let _frameInFlight = false;
@@ -758,7 +576,7 @@ function _previewMeta() {
 
 async function requestPreviewFrame(force = false) {
   const layout = selectedVideoLayout();
-  if (layout === "player" || fragPreviewStage.hidden || !fragPreviewFrame || !studioSongSelect.value) return;
+  if (fragPreviewStage.hidden || !fragPreviewFrame || !studioSongSelect.value) return;
   const t = fragPreviewAudio.currentTime || 0;
   if (!force && Math.abs(t - _frameLastT) < FRAME_MIN_STEP) return;
   if (_frameInFlight) {
@@ -781,6 +599,10 @@ async function requestPreviewFrame(force = false) {
     titulo,
     artista,
   });
+  if (layout === "player") {
+    params.set("audio_volume", selectedPlayerVolume());
+    params.set("width", 960); // apaisado: la mitad exacta del video
+  }
   if (Number.isFinite(_fragState.fragmentStart)) params.set("start", _fragState.fragmentStart);
   if (Number.isFinite(_fragState.fragmentEnd)) params.set("end", _fragState.fragmentEnd);
   try {
@@ -804,22 +626,10 @@ async function requestPreviewFrame(force = false) {
   }
 }
 
-function _updateFragTerminal() {
-  const stanzas = _fragState.stanzas;
-  if (!stanzas) return;
-  const t = fragPreviewAudio.currentTime;
-
-  if (selectedVideoLayout() === "player") {
-    _updatePlayerPreview(t, stanzas);
-    return;
-  }
-  requestPreviewFrame(false);
-}
-
 function _startFragLoop() {
   if (fragPreviewRAF) return;
   const step = () => {
-    _updateFragTerminal();
+    requestPreviewFrame();
     fragPreviewRAF = requestAnimationFrame(step);
   };
   step();

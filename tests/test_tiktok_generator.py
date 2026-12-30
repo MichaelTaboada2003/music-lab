@@ -134,55 +134,6 @@ class TikTokThemeTests(unittest.TestCase):
         self.assertEqual(generator.PLAYER_EXPORT_FPS, 60)
         self.assertEqual(generator.TERMINAL_EXPORT_FPS, 30)
 
-    def test_player_page_stays_fixed_while_filling_down(self):
-        rows = dict(generator._player_page_rows(8))
-
-        self.assertEqual(rows[0], 125)
-        self.assertEqual(rows[1], 243)
-        self.assertEqual(rows[7], 951)
-        self.assertEqual(len(rows), generator.PLAYER_PAGE_LINE_CAPACITY)
-        self.assertGreater(generator._player_transition_ease(0.5), 0.5)
-
-    def test_player_appends_selected_stanzas_until_page_is_full(self):
-        first = [
-            _line("Primera linea", 0.0),
-            _line("Segunda linea", 3.0),
-            _line("Tercera linea", 6.0),
-        ]
-        second = [
-            _line("Nueva estrofa arriba", 12.0),
-            _line("Luego continua abajo", 15.0),
-            _line("Todavia cabe", 18.0),
-        ]
-        third = [
-            _line("Sigue en la misma pagina", 21.0),
-            _line("Octava linea disponible", 24.0),
-            _line("Esta abre una pagina nueva", 27.0),
-        ]
-        stanzas = [first, second, third]
-
-        page, active, page_index = generator._player_page_for_time(
-            stanzas, 21.1
-        )
-        self.assertEqual(page_index, 0)
-        self.assertEqual(active, 6)
-        self.assertEqual(len(page), 8)
-
-        page, active, page_index = generator._player_page_for_time(
-            stanzas, 27.1
-        )
-        self.assertEqual(page_index, 1)
-        self.assertEqual(active, 0)
-        self.assertEqual(page[0]["text"], "Esta abre una pagina nueva")
-        self.assertEqual(dict(generator._player_page_rows(len(page)))[0], 125)
-
-        selected, active, page_index = generator._player_page_for_time(
-            stanzas, 12.1, fragment_start=12.0, fragment_end=30.0
-        )
-        self.assertEqual(page_index, 0)
-        self.assertEqual(active, 0)
-        self.assertEqual(selected[0]["text"], "Nueva estrofa arriba")
-
     def test_single_line_flow_uses_only_the_current_line_in_both_layouts(self):
         first = _line("Primera linea", 0.0)
         second = _line("Segunda linea", 3.0)
@@ -245,22 +196,20 @@ class TikTokThemeTests(unittest.TestCase):
         )
         self.assertFalse(np.array_equal(terminal_block, terminal_line))
 
-    def test_player_volume_changes_chrome_and_rejects_invalid_values(self):
-        fonts = generator._build_fonts("modern", "balanced")
-        quiet = np.array(generator.build_karaoke_scene(
-            fonts,
-            video_size=generator.PLAYER_VIDEO_SIZE,
-            layout_style="player",
-            audio_volume=0.25,
-        ))
-        loud = np.array(generator.build_karaoke_scene(
-            fonts,
-            video_size=generator.PLAYER_VIDEO_SIZE,
-            layout_style="player",
-            audio_volume=0.75,
-        ))
+    def _player_frame(self, volume):
+        return generator.make_karaoke_frame(
+            [[_line("Hola", 0.0)]], 1.0, None,
+            video_size=generator.PLAYER_VIDEO_SIZE, layout_style="player", audio_volume=volume,
+        )
 
-        self.assertFalse(np.array_equal(quiet[1000:1045, 120:660], loud[1000:1045, 120:660]))
+    def test_player_volume_changes_chrome_and_rejects_invalid_values(self):
+        quiet, loud = self._player_frame(0.25), self._player_frame(0.75)
+
+        changed = np.argwhere((quiet != loud).any(axis=2))
+        self.assertGreater(len(changed), 0)
+        # Solo se mueve el control de volumen, al pie de la tarjeta izquierda.
+        self.assertGreater(changed[:, 0].min(), 950)
+        self.assertLess(changed[:, 1].max(), 580)
         with self.assertRaisesRegex(ValueError, "volumen"):
             generator.create_tiktok_video(
                 "missing.mp3",
@@ -269,20 +218,12 @@ class TikTokThemeTests(unittest.TestCase):
                 audio_volume=1.1,
             )
 
-    def test_player_volume_icon_has_distinct_mute_low_and_high_states(self):
-        fonts = generator._build_fonts("modern", "balanced")
-        states = []
-        for volume in (0.0, 0.25, 0.75):
-            scene = np.array(generator.build_karaoke_scene(
-                fonts,
-                video_size=generator.PLAYER_VIDEO_SIZE,
-                layout_style="player",
-                audio_volume=volume,
-            ))
-            states.append(scene[1000:1050, 60:125])
+    def test_player_volume_icon_shows_mute(self):
+        icon = np.s_[965:1003, 75:112]
+        muted, low, high = (self._player_frame(volume)[icon] for volume in (0.0, 0.25, 0.75))
 
-        self.assertFalse(np.array_equal(states[0], states[1]))
-        self.assertFalse(np.array_equal(states[1], states[2]))
+        self.assertFalse(np.array_equal(muted, low))
+        self.assertTrue(np.array_equal(low, high))
 
     def test_invalid_lyric_flow_is_rejected_before_audio_resolution(self):
         with self.assertRaisesRegex(ValueError, "distribución"):
