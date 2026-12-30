@@ -32,7 +32,7 @@ Lo que puedes hacer con ella:
 | 🗂️ **Administrar** | Espacio en disco, limpieza por partes y papelera con restauración. |
 
 <p align="center">
-  <img src="docs/screenshots/player_karaoke.png" alt="Reproductor de Music Lab con la letra en vivo y la biblioteca" width="95%" />
+  <img src="docs/screenshots/player_karaoke.webp" alt="Reproductor de Music Lab con la letra en vivo y la biblioteca" width="95%" />
 </p>
 
 ---
@@ -41,25 +41,25 @@ Lo que puedes hacer con ella:
 
 | Letras | Recortar |
 | :---: | :---: |
-| <img src="docs/screenshots/lyrics_editor.png" alt="Editor de letras con exportación LRC, SRT y VTT" width="100%" /> | <img src="docs/screenshots/trim_clips.png" alt="Recorte sobre la forma de onda y lista de recortes" width="100%" /> |
+| <img src="docs/screenshots/lyrics_editor.webp" alt="Editor de letras con exportación LRC, SRT y VTT" width="100%" /> | <img src="docs/screenshots/trim_clips.webp" alt="Recorte sobre la forma de onda y lista de recortes" width="100%" /> |
 | **Editor, limpieza del texto y exportación con tiempos** | **Selección sobre la forma de onda y tus recortes** |
 
 | Sincronización | Video: formato Reproductor |
 | :---: | :---: |
-| <img src="docs/screenshots/video_studio_sync.png" alt="Sincronización con Whisper y Demucs" width="100%" /> | <img src="docs/screenshots/video_studio_clip.png" alt="Formato Reproductor con vista previa" width="100%" /> |
+| <img src="docs/screenshots/video_studio_sync.webp" alt="Sincronización con Whisper y Demucs" width="100%" /> | <img src="docs/screenshots/video_studio_clip.webp" alt="Formato Reproductor con vista previa" width="100%" /> |
 | **Whisper, aislamiento de voz y detección de silencios** | **El mismo reproductor de la web, en video** |
 
 | Video: formato Color | Video: formato Terminal |
 | :---: | :---: |
-| <img src="docs/screenshots/video_studio_color.png" alt="Formato Color con paletas y contraste" width="100%" /> | <img src="docs/screenshots/video_studio_styles.png" alt="Formato Terminal con sus temas" width="100%" /> |
+| <img src="docs/screenshots/video_studio_color.webp" alt="Formato Color con paletas y contraste" width="100%" /> | <img src="docs/screenshots/video_studio_styles.webp" alt="Formato Terminal con sus temas" width="100%" /> |
 | **Paletas sugeridas o tus propios colores** | **Estilo editor de código con cuatro temas** |
 
 | Videos generados | Administrar biblioteca |
 | :---: | :---: |
-| <img src="docs/screenshots/video_library.png" alt="Galería de videos generados" width="100%" /> | <img src="docs/screenshots/library_manage.png" alt="Espacio en disco y limpieza de la biblioteca" width="100%" /> |
+| <img src="docs/screenshots/video_library.webp" alt="Galería de videos generados" width="100%" /> | <img src="docs/screenshots/library_manage.webp" alt="Espacio en disco y limpieza de la biblioteca" width="100%" /> |
 | **Galería con filtros, búsqueda y vista previa** | **Qué ocupa cada canción y qué puedes borrar** |
 
-<sub>Las canciones, letras y portadas de las capturas son de demostración.</sub>
+<sub>Capturas de la aplicación en uso con una biblioteca real. Parte de la letra se muestra difuminada a propósito; las canciones, letras y portadas pertenecen a sus autores.</sub>
 
 ---
 
