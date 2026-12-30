@@ -635,6 +635,7 @@ h1 + .form-card { margin-top: var(--sp-5); }
   transition: border-color var(--t-fast), background-color var(--t-fast);
 }
 
+.btn-ghost[hidden], #studioListenVocalsBtn[hidden] { display: none; }
 .btn-ghost:hover,
 #fragPreviewBtn:hover,
 #videoLoadStanzasBtn:hover {
